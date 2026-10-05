@@ -1,0 +1,16 @@
+#ifndef MATCHA_UTILS_OPERATOR_H
+#define MATCHA_UTILS_OPERATOR_H
+
+/* Every helper is MATCHA_-prefixed: these headers can end up included in
+ * third-party translation units (tests, vendored/subproject builds), and
+ * generic macro names (LIKELY, FFS, ...) are a classic source of
+ * preprocessor collisions with consumer code. */
+
+#define MATCHA_LIKELY(E) __builtin_expect(!!(E), 1)
+#define MATCHA_UNLIKELY(E) __builtin_expect(!!(E), 0)
+
+#define MATCHA_FFS(M) __builtin_ffs(M)
+#define MATCHA_CTZ(M) __builtin_ctz(M)
+#define MATCHA_CLEAR_LEFT_MOST(M) ((M) & ((M) - 1))
+
+#endif // !MATCHA_UTILS_OPERATOR_H

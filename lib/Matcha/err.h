@@ -1,0 +1,22 @@
+#ifndef MATCHA_ERR_H
+#define MATCHA_ERR_H
+
+typedef enum
+{
+    MATCHA_SUCCESS = 0,
+    MATCHA_INVALID = -1,
+    MATCHA_INVALID_PARAMETERS = -2,
+    MATCHA_HANDLER_ERROR = -4,
+    // TODO: Clean non usefull
+    MATCHA_NOMEM = -13,
+    MATCHA_SCAN_TERMINATED = -3,
+    MATCHA_COMPILER_ERROR = -2,
+    MATCHA_DB_VERSION_ERROR = -4,
+    MATCHA_DB_PLATFORM_ERROR = -5,
+    MATCHA_DB_INVALID = -6,
+    MATCHA_BAD_ALLOC = -7,
+    MATCHA_CANT_MATCH_PERMITTED = -8,
+    MATCHA_CANT_MATCH_DENIED = -9
+} matcha_error_t;
+
+#endif // !MATCHA_ERR_H

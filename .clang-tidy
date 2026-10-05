@@ -1,0 +1,24 @@
+---
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cert-*,
+  portability-*,
+  performance-*,
+  -clang-analyzer-cplusplus*
+
+WarningsAsErrors: ''
+
+HeaderFilterRegex: '.*'
+
+FormatStyle: file
+
+CheckOptions:
+  # CERT: enforce secure handling of potentially dangerous functions
+  cert-err34-c.CheckedFunctions: '::strtol;::strtoll;::strtoul;::strtoull'
+
+  # Avoid treating system headers as project source
+  clang-diagnostic-unused-command-line-argument: false
+
