@@ -154,10 +154,12 @@ Test(spm_db, create_returns_handle)
     matcha_spm_db_destroy(db);
 }
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_db, destroy_null_is_noop)
 {
     matcha_spm_db_destroy(NULL);
 }
+#endif
 
 Test(spm_db, destroy_uncompiled_db)
 {
@@ -173,13 +175,16 @@ Test(spm_db, destroy_uncompiled_db)
 
 TestSuite(spm_compile);
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_compile, rejects_null_db)
 {
     cr_assert_eq(
         matcha_compile(NULL, 3, (const uint8_t *)"abc", 1, MATCHA_SPM_NO_FLAGS),
         MATCHA_INVALID_PARAMETERS);
 }
+#endif
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_compile, rejects_null_pattern)
 {
     matcha_spm_db_t *db = matcha_spm_db_create();
@@ -189,7 +194,9 @@ Test(spm_compile, rejects_null_pattern)
                  MATCHA_INVALID_PARAMETERS);
     matcha_spm_db_destroy(db);
 }
+#endif
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_compile, rejects_empty_pattern)
 {
     matcha_spm_db_t *db = matcha_spm_db_create();
@@ -205,6 +212,7 @@ Test(spm_compile, rejects_empty_pattern)
     cr_assert_eq(test_event_count, 0u);
     matcha_spm_db_destroy(db);
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* matcha_scan() parameter validation                                  */
@@ -212,6 +220,7 @@ Test(spm_compile, rejects_empty_pattern)
 
 TestSuite(spm_scan);
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_scan, scan_without_pattern)
 {
     matcha_spm_db_t *db = matcha_spm_db_create();
@@ -224,7 +233,9 @@ Test(spm_scan, scan_without_pattern)
     cr_assert_eq(test_event_count, 0u);
     matcha_spm_db_destroy(db);
 }
+#endif
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_scan, rejects_null_db)
 {
     test_reset_events(NULL);
@@ -233,7 +244,9 @@ Test(spm_scan, rejects_null_db)
         MATCHA_INVALID_PARAMETERS);
     cr_assert_eq(test_event_count, 0u);
 }
+#endif
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_scan, rejects_null_data)
 {
     static const uint8_t needle[] = "abc";
@@ -249,7 +262,9 @@ Test(spm_scan, rejects_null_data)
     cr_assert_eq(test_event_count, 0u);
     matcha_spm_db_destroy(db);
 }
+#endif
 
+#ifndef MATCHA_NO_PARAM_CHECKS
 Test(spm_scan, rejects_null_handler)
 {
     static const uint8_t needle[] = "abc";
@@ -263,6 +278,7 @@ Test(spm_scan, rejects_null_handler)
                  MATCHA_INVALID_PARAMETERS);
     matcha_spm_db_destroy(db);
 }
+#endif
 
 Test(spm_scan, buffer_shorter_than_pattern)
 {

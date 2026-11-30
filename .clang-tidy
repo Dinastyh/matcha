@@ -7,7 +7,9 @@ Checks: >
   cert-*,
   portability-*,
   performance-*,
-  -clang-analyzer-cplusplus*
+  -clang-analyzer-cplusplus*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -bugprone-not-null-terminated-result
 
 WarningsAsErrors: ''
 

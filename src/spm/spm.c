@@ -13,8 +13,10 @@ matcha_spm_db_t *matcha_spm_db_create(void)
 
 void matcha_spm_db_destroy(matcha_spm_db_t *db)
 {
+#ifndef MATCHA_NO_PARAM_CHECKS
     if (MATCHA_UNLIKELY(!db))
         return;
+#endif
     matcha_allocator.free((void *)db->needle);
     matcha_allocator.free(db);
 }
@@ -25,9 +27,11 @@ matcha_error_t matcha_compile(matcha_spm_db_t *db,
                               matcha_u32 id,
                               matcha_spm_flags_t flags)
 {
+#ifndef MATCHA_NO_PARAM_CHECKS
     if (MATCHA_UNLIKELY(!pattern) || MATCHA_UNLIKELY(!db)
         || MATCHA_UNLIKELY(pattern_len == 0))
         return MATCHA_INVALID_PARAMETERS;
+#endif
 
     matcha_allocator.free(db->needle);
     (void)memset(db, 0, sizeof(matcha_spm_db_t));
@@ -68,9 +72,11 @@ matcha_error_t matcha_scan(const matcha_spm_db_t *db,
                            matcha_event_handler_t on_event,
                            void *context)
 {
+#ifndef MATCHA_NO_PARAM_CHECKS
     if (MATCHA_UNLIKELY(!db) || MATCHA_UNLIKELY(!db->needle)
         || MATCHA_UNLIKELY(!data) || MATCHA_UNLIKELY(!on_event))
         return MATCHA_INVALID_PARAMETERS;
+#endif
 
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;

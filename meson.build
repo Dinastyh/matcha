@@ -23,7 +23,7 @@ matcha_lib = library(
   'matcha',
   matcha_sources,
   include_directories: matcha_internal_incs,
-  c_args: matcha_c_args + ['-DMATCHA_BUILDING'],
+  c_args: matcha_c_args + matcha_config_args + ['-DMATCHA_BUILDING'],
   gnu_symbol_visibility: 'hidden',
   version: meson.project_version(),
   soversion: '0',

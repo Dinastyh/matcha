@@ -1,0 +1,8 @@
+option(
+  'param_checks',
+  type: 'boolean',
+  value: true,
+  description: 'Validate public API arguments (NULL handles, empty patterns).' +
+               ' Disable for a lean hot path: passing invalid arguments then' +
+               ' becomes undefined behavior.',
+)

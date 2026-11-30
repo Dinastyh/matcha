@@ -5,6 +5,7 @@ matcha_tests = executable(
   tests_sources,
   dependencies: [matcha_dep, criterion],
   include_directories: matcha_internal_incs,
+  c_args: matcha_config_args,
 )
 
 test('Unitary Tests', matcha_tests)
