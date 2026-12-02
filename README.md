@@ -1,1 +1,159 @@
 # Matcha
+
+Matcha is a small C library for pattern matching. Its first module, **SPM**
+(single pattern matching), finds byte strings (needles) inside a buffer and
+reports every hit through a callback that you provide. It uses SIMD
+instructions to scan the buffer very fast.
+
+```c
+#include "Matcha/matcha.h"
+
+int on_event(uint32_t id, size_t from, size_t to, matcha_spm_flags_t flags, void *context)
+{
+    /* "from" and "to" tell you where the needle was found. */
+    return 0;
+}
+
+matcha_spm_db_t *db = matcha_spm_db_create();
+matcha_init();
+matcha_compile(db, 5, (const uint8_t *)"hello", 1, MATCHA_SPM_NO_FLAGS);
+matcha_scan(db, buffer_len, buffer, on_event, NULL);
+matcha_spm_db_destroy(db);
+```
+
+## What you need
+
+| Tool | Needed for | Check with |
+|---|---|---|
+| GCC or Clang | everything | `cc --version` |
+| Meson 1.3+ | everything | `meson --version` |
+| Ninja | everything | `ninja --version` |
+| Criterion | unit tests | `pkg-config --modversion criterion` |
+| Google Benchmark | benchmarks | `pkg-config --modversion benchmark` |
+| CMake, Ragel, Boost headers | VectorScan in the benchmark | `cmake --version`, `ragel --version` |
+
+Everything is optional except the compiler, Meson and Ninja. The library
+itself only needs the C standard library.
+
+On Arch Linux, the first three optional parts come from the official
+repositories:
+
+```sh
+sudo pacman -S --needed boost ragel cmake criterion benchmark
+```
+
+## How to compile
+
+```sh
+meson setup build
+ninja -C build
+```
+
+The first command reads the project and prepares the `build` folder. The
+second command compiles everything. The project builds with `-O2` and debug
+info by default.
+
+To install the library and headers on your system:
+
+```sh
+sudo meson install -C build
+```
+
+### Build options
+
+You can change options when you run `meson setup`, or later with
+`meson configure build -Doption=value`.
+
+| Option | Values | What it does |
+|---|---|---|
+| `param_checks` | `true` / `false` | Check function arguments (NULL pointers, empty needles). `false` removes those checks for more speed, but wrong arguments then cause undefined behavior. |
+| `dispatch` | `runtime` / `ifunc` / `static` | How `matcha_scan()` picks the SIMD code: `runtime` picks the best one for your CPU when the program starts (default), `ifunc` lets the system loader pick it, `static` always calls one fixed implementation. |
+| `dispatch_isa` | `base` / `sse2` / `avx2` / `avx512f` / `neon` | Only used with `dispatch=static`: which implementation to call. |
+
+Example: a build without argument checks, fixed to AVX2:
+
+```sh
+meson setup build-avx2 -Dparam_checks=false -Ddispatch=static -Ddispatch_isa=avx2
+```
+
+## How to test
+
+```sh
+meson test -C build
+```
+
+This runs two tests:
+
+1. **c11-public-api** — always runs. It checks that the public headers can be
+   used from a plain C11 program.
+2. **Unitary Tests** — runs only if Criterion is installed. These are the
+   detailed unit tests for SPM.
+
+If a test fails, see why with:
+
+```sh
+meson test -C build --print-errorlogs
+```
+
+## How to benchmark
+
+The benchmark compares four ways of finding a byte string in a buffer:
+
+| Name | What it is |
+|---|---|
+| `matcha_scan` | this library |
+| `strstr` | the plain C library function |
+| `vectorscan` | VectorScan (Hyperscan), built from a subproject |
+| `stringzilla` | StringZilla, built from a subproject |
+
+```sh
+meson test -C build --benchmark
+```
+
+Each test prints the time per scan and a `bytes_per_second` value. Higher is
+better.
+
+Notes:
+
+- The whole benchmark needs Google Benchmark installed. Without it, the
+  benchmark is skipped.
+- VectorScan also needs CMake, Ragel and Boost headers. Without them, it is
+  skipped and the other engines still run. VectorScan is built with the same
+  `dispatch` mode that you chose for Matcha.
+- StringZilla is downloaded and built automatically, nothing to install.
+
+You can also run the benchmark program directly and filter what you want to
+measure:
+
+```sh
+./build/benchmarks/matcha-bench --benchmark_filter='needle_len:16'
+./build/benchmarks/matcha-bench --benchmark_filter='(matcha_scan|stringzilla|vectorscan)/find'
+```
+
+Useful extra flags:
+
+| Flag | What it does |
+|---|---|
+| `--benchmark_filter=<regex>` | run only matching tests |
+| `--benchmark_list_tests` | show all test names |
+| `--benchmark_min_time=<s>` | run each test for at least this many seconds |
+
+Example output (one machine, 64 KiB buffer, 16-byte needle, keep in mind that
+your numbers will be different):
+
+```
+matcha_scan/miss/data_len:65536    bytes_per_second=30.16Gi/s
+stringzilla/miss/data_len:65536    bytes_per_second=19.76Gi/s
+vectorscan/miss/data_len:65536     bytes_per_second=27.63Gi/s
+strstr/miss/data_len:65536         bytes_per_second=14.03Gi/s
+```
+
+## Project layout
+
+```
+lib/Matcha/     public headers (the API you use)
+src/            the library code (SIMD kernels live in src/spm)
+tests/          unit tests
+benchmarks/     the benchmark against strstr, VectorScan and StringZilla
+subprojects/    downloaded sources for VectorScan and StringZilla
+```
