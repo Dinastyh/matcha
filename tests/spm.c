@@ -215,6 +215,17 @@ Test(spm_compile, rejects_empty_pattern)
 #endif
 
 /* ------------------------------------------------------------------ */
+/* matcha_init() dispatch                                              */
+/* ------------------------------------------------------------------ */
+
+TestSuite(spm_dispatch);
+
+Test(spm_dispatch, init_resolves_dispatch)
+{
+    cr_assert_eq(matcha_init(), MATCHA_SUCCESS);
+}
+
+/* ------------------------------------------------------------------ */
 /* matcha_scan() parameter validation                                  */
 /* ------------------------------------------------------------------ */
 

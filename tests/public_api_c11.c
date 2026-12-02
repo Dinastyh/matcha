@@ -10,6 +10,9 @@ int main(void)
     if (!matcha_get_allocator())
         return 1;
 
+    if (matcha_init() != MATCHA_SUCCESS)
+        return 1;
+
     matcha_spm_db_t *db = matcha_spm_db_create();
     matcha_spm_db_destroy(db);
 

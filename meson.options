@@ -6,3 +6,23 @@ option(
                ' Disable for a lean hot path: passing invalid arguments then' +
                ' becomes undefined behavior.',
 )
+option(
+  'dispatch',
+  type: 'combo',
+  choices: ['runtime', 'ifunc', 'static'],
+  value: 'runtime',
+  description: 'How matcha_scan() picks its SIMD implementation.' +
+               ' runtime: matcha_init() resolves a function pointer table once;' +
+               ' until then the portable base implementation is used.' +
+               ' ifunc: GNU indirect function, resolved by the dynamic linker' +
+               ' at load time (ELF/GNU targets only).' +
+               ' static: no dispatch at all, matcha_scan() directly calls the' +
+               ' implementation selected by dispatch_isa.',
+)
+option(
+  'dispatch_isa',
+  type: 'combo',
+  choices: ['base', 'sse2', 'avx2', 'avx512f', 'neon'],
+  value: 'base',
+  description: 'Implementation called by matcha_scan() when dispatch=static.',
+)
