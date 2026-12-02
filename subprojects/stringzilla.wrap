@@ -1,0 +1,6 @@
+[wrap-file]
+directory = StringZilla-5.3.2
+source_url = https://github.com/ashvardanian/StringZilla/archive/refs/tags/v5.3.2.tar.gz
+source_filename = stringzilla-5.3.2.tar.gz
+source_hash = c64f6359015205f6a492fecfbc6f092e5ae45b54ce44998c4a96f9e1e91a88ae
+patch_directory = stringzilla

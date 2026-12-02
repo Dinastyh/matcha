@@ -7,6 +7,7 @@ project(
     'warning_level=3',
     'c_std=c23',
     'default_library=both',
+    'buildtype=debugoptimized',
   ],
 )
 
@@ -69,4 +70,10 @@ test('c11-public-api', c11_public_api)
 criterion = dependency('criterion', required: false)
 if criterion.found()
   subdir('tests')
+endif
+
+benchmark_dep = dependency('benchmark', required: false)
+if benchmark_dep.found()
+  add_languages('cpp', required: true, native: false)
+  subdir('benchmarks')
 endif
