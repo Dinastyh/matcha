@@ -9,6 +9,12 @@
 #define MATCHA_LIKELY(E) __builtin_expect(!!(E), 1)
 #define MATCHA_UNLIKELY(E) __builtin_expect(!!(E), 0)
 
+#if defined(__GNUC__) || defined(__clang__)
+#    define MATCHA_TARGET(isa) __attribute__((target(isa)))
+#else
+#    define MATCHA_TARGET(isa)
+#endif
+
 #define MATCHA_FFS(M) __builtin_ffs(M)
 #define MATCHA_CTZ(M) __builtin_ctz(M)
 #define MATCHA_CLEAR_LEFT_MOST(M) ((M) & ((M) - 1))

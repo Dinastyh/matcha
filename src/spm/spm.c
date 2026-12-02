@@ -1,10 +1,13 @@
 #include "spm.h"
 
-#include <immintrin.h>
 #include <string.h>
 
 #include "allocator.h"
 #include "operator.h"
+
+#if defined(__i386__) || defined(__x86_64__)
+#    include <immintrin.h>
+#endif
 
 matcha_spm_db_t *matcha_spm_db_create(void)
 {
@@ -66,17 +69,98 @@ static matcha_error_t spm_emit(const matcha_spm_db_t *db,
     return MATCHA_SUCCESS;
 }
 
-matcha_error_t matcha_scan(const matcha_spm_db_t *db,
-                           size_t data_len,
-                           const matcha_u8 *data,
-                           matcha_event_handler_t on_event,
-                           void *context)
+static matcha_error_t spm_scan_scalar(const matcha_spm_db_t *db,
+                                      const matcha_u8 *data,
+                                      size_t off,
+                                      size_t last_start,
+                                      matcha_event_handler_t on_event,
+                                      void *context)
 {
-#ifndef MATCHA_NO_PARAM_CHECKS
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+
+    for (; MATCHA_LIKELY(off <= last_start); off++)
+    {
+        if (MATCHA_UNLIKELY(data[off] != needle[0]))
+            continue;
+        if (MATCHA_UNLIKELY(data[off + needle_len - 1]
+                            != needle[needle_len - 1]))
+            continue;
+        if (!spm_middle_matches(db, data, off))
+            continue;
+        if (MATCHA_UNLIKELY(spm_emit(db, off, on_event, context)
+                            != MATCHA_SUCCESS))
+            return MATCHA_CANT_MATCH_DENIED;
+    }
+
+    return MATCHA_SUCCESS;
+}
+
+#if defined(__i386__) || defined(__x86_64__)
+
+MATCHA_TARGET("sse2")
+matcha_error_t matcha_scan_sse2(const matcha_spm_db_t *db,
+                                size_t data_len,
+                                const matcha_u8 *data,
+                                matcha_event_handler_t on_event,
+                                void *context)
+{
+#    ifndef MATCHA_NO_PARAM_CHECKS
     if (MATCHA_UNLIKELY(!db) || MATCHA_UNLIKELY(!db->needle)
         || MATCHA_UNLIKELY(!data) || MATCHA_UNLIKELY(!on_event))
         return MATCHA_INVALID_PARAMETERS;
-#endif
+#    endif
+
+    if (MATCHA_UNLIKELY(data_len < db->needle_len))
+        return MATCHA_SUCCESS;
+
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+    const __m128i first = _mm_set1_epi8((char)needle[0]);
+    const __m128i last = _mm_set1_epi8((char)needle[needle_len - 1]);
+
+    const size_t last_start = data_len - needle_len;
+    matcha_error_t err = MATCHA_SUCCESS;
+    size_t off = 0;
+    for (; off + 15 <= last_start; off += 16)
+    {
+        const __m128i read_first =
+            _mm_loadu_si128((const __m128i *)(data + off));
+        const __m128i read_last =
+            _mm_loadu_si128((const __m128i *)(data + off + needle_len - 1));
+
+        matcha_u32 mask =
+            _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(first, read_first),
+                                            _mm_cmpeq_epi8(last, read_last)));
+
+        while (mask != 0)
+        {
+            const size_t pos = off + MATCHA_CTZ(mask);
+            if (spm_middle_matches(db, data, pos))
+            {
+                err = spm_emit(db, pos, on_event, context);
+                if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                    return err;
+            }
+            mask = MATCHA_CLEAR_LEFT_MOST(mask);
+        }
+    }
+
+    return spm_scan_scalar(db, data, off, last_start, on_event, context);
+}
+
+MATCHA_TARGET("avx2")
+matcha_error_t matcha_scan_avx2(const matcha_spm_db_t *db,
+                                size_t data_len,
+                                const matcha_u8 *data,
+                                matcha_event_handler_t on_event,
+                                void *context)
+{
+#    ifndef MATCHA_NO_PARAM_CHECKS
+    if (MATCHA_UNLIKELY(!db) || MATCHA_UNLIKELY(!db->needle)
+        || MATCHA_UNLIKELY(!data) || MATCHA_UNLIKELY(!on_event))
+        return MATCHA_INVALID_PARAMETERS;
+#    endif
 
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
@@ -113,20 +197,105 @@ matcha_error_t matcha_scan(const matcha_spm_db_t *db,
         }
     }
 
-    // Scalar tail
-    for (; MATCHA_LIKELY(off <= last_start); off++)
+    return spm_scan_scalar(db, data, off, last_start, on_event, context);
+}
+
+MATCHA_TARGET("avx512f")
+static inline __mmask16 spm_zero_byte_mask(const __m512i v)
+{
+    const __m512i v01 = _mm512_set1_epi32(0x01010101);
+    const __m512i v80 = _mm512_set1_epi32((int)0x80808080u);
+
+    const __m512i v1 = _mm512_sub_epi32(v, v01);
+    const __m512i tmp1 = _mm512_ternarylogic_epi32(v1, v, v80, 0x20);
+
+    return _mm512_test_epi32_mask(tmp1, tmp1);
+}
+
+MATCHA_TARGET("avx512f")
+matcha_error_t matcha_scan_avx512f(const matcha_spm_db_t *db,
+                                   size_t data_len,
+                                   const matcha_u8 *data,
+                                   matcha_event_handler_t on_event,
+                                   void *context)
+{
+#    ifndef MATCHA_NO_PARAM_CHECKS
+    if (MATCHA_UNLIKELY(!db) || MATCHA_UNLIKELY(!db->needle)
+        || MATCHA_UNLIKELY(!data) || MATCHA_UNLIKELY(!on_event))
+        return MATCHA_INVALID_PARAMETERS;
+#    endif
+
+    if (MATCHA_UNLIKELY(data_len < db->needle_len))
+        return MATCHA_SUCCESS;
+
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+    const __m512i first = _mm512_set1_epi8((char)needle[0]);
+    const __m512i last = _mm512_set1_epi8((char)needle[needle_len - 1]);
+
+    const size_t last_start = data_len - needle_len;
+    matcha_error_t err = MATCHA_SUCCESS;
+    size_t off = 0;
+    for (; off + 63 <= last_start; off += 64)
     {
-        if (MATCHA_UNLIKELY(data[off] != needle[0]))
-            continue;
-        if (MATCHA_UNLIKELY(data[off + needle_len - 1]
-                            != needle[needle_len - 1]))
-            continue;
-        if (!spm_middle_matches(db, data, off))
-            continue;
-        err = spm_emit(db, off, on_event, context);
-        if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
-            return err;
+        const __m512i read_first = _mm512_loadu_si512(data + off);
+        const __m512i read_last =
+            _mm512_loadu_si512(data + off + needle_len - 1);
+
+        const __m512i first_zeros = _mm512_xor_si512(read_first, first);
+        const __m512i zeros =
+            _mm512_ternarylogic_epi32(first_zeros, read_last, last, 0xf6);
+
+        matcha_u32 mask = spm_zero_byte_mask(zeros);
+        while (mask != 0)
+        {
+            const size_t base = off + 4 * (size_t)MATCHA_CTZ(mask);
+            for (size_t k = 0; k < 4; k++)
+            {
+                const size_t pos = base + k;
+                if (MATCHA_UNLIKELY(data[pos] != needle[0]))
+                    continue;
+                if (MATCHA_UNLIKELY(data[pos + needle_len - 1]
+                                    != needle[needle_len - 1]))
+                    continue;
+                if (!spm_middle_matches(db, data, pos))
+                    continue;
+                err = spm_emit(db, pos, on_event, context);
+                if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                    return err;
+            }
+            mask = MATCHA_CLEAR_LEFT_MOST(mask);
+        }
     }
 
-    return MATCHA_SUCCESS;
+    return spm_scan_scalar(db, data, off, last_start, on_event, context);
+}
+
+#endif
+
+matcha_error_t matcha_scan(const matcha_spm_db_t *db,
+                           size_t data_len,
+                           const matcha_u8 *data,
+                           matcha_event_handler_t on_event,
+                           void *context)
+{
+#ifndef MATCHA_NO_PARAM_CHECKS
+    if (MATCHA_UNLIKELY(!db) || MATCHA_UNLIKELY(!db->needle)
+        || MATCHA_UNLIKELY(!data) || MATCHA_UNLIKELY(!on_event))
+        return MATCHA_INVALID_PARAMETERS;
+#endif
+
+    if (MATCHA_UNLIKELY(data_len < db->needle_len))
+        return MATCHA_SUCCESS;
+
+#if defined(__i386__) || defined(__x86_64__)
+    if (__builtin_cpu_supports("avx512f"))
+        return matcha_scan_avx512f(db, data_len, data, on_event, context);
+    if (__builtin_cpu_supports("avx2"))
+        return matcha_scan_avx2(db, data_len, data, on_event, context);
+    return matcha_scan_sse2(db, data_len, data, on_event, context);
+#else
+    return spm_scan_scalar(
+        db, data, 0, data_len - db->needle_len, on_event, context);
+#endif
 }
