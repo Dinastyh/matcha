@@ -6,6 +6,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__GLIBC__)
+#    include <malloc.h>
+#endif
+
 #include "Matcha/matcha.h"
 
 #ifdef MATCHA_HAVE_VECTORSCAN
@@ -32,7 +36,9 @@ namespace
     {
         random,
         hostile,
-        dense
+        dense,
+        flood,
+        many_hits
     };
 
     struct bench_rng
@@ -113,6 +119,17 @@ namespace
             set.data =
                 bench_make_bytes(data_len + 1, bench_data_seed + attempt);
             set.data[data_len] = 0;
+            if (needle_len == 1)
+            {
+                const uint8_t forbidden = set.needle[0];
+                const uint8_t replacement = static_cast<uint8_t>(
+                    forbidden == 255u ? 1u : forbidden + 1u);
+                for (size_t i = 0; i < data_len; i++)
+                {
+                    if (set.data[i] == forbidden)
+                        set.data[i] = replacement;
+                }
+            }
             if (place_at_end)
                 set = bench_place_needle_at_end(std::move(set));
             set.hits =
@@ -196,6 +213,73 @@ namespace
         std::abort();
     }
 
+    bench_dataset bench_make_flood_dataset(size_t data_len, size_t needle_len)
+    {
+        bench_dataset set;
+        set.data_len = data_len;
+        set.needle_len = needle_len;
+        set.needle.assign(needle_len, (uint8_t)'a');
+        set.needle.push_back(0);
+        set.data.assign(data_len, (uint8_t)'a');
+        set.data.push_back(0);
+        set.hits = data_len - needle_len + 1;
+        return set;
+    }
+
+    bench_dataset bench_make_many_hits_dataset(size_t data_len,
+                                               size_t needle_len)
+    {
+        bench_dataset set;
+        set.data_len = data_len;
+        set.needle_len = needle_len;
+        set.needle = bench_make_bytes(needle_len + 1, bench_needle_seed);
+        set.needle[needle_len] = 0;
+        set.data = bench_make_bytes(data_len + 1, bench_data_seed);
+        set.data[data_len] = 0;
+
+        const size_t stride = needle_len * 4;
+        for (size_t pos = stride; pos + needle_len <= data_len; pos += stride)
+            std::copy_n(set.needle.begin(),
+                        needle_len,
+                        set.data.begin() + static_cast<std::ptrdiff_t>(pos));
+        set.hits = bench_count_hits(set.data, data_len, set.needle, needle_len);
+        return set;
+    }
+
+    void bench_check_first_hit(const bench_dataset &set,
+                               bool present,
+                               const char *hit,
+                               const char *view,
+                               size_t view_len)
+    {
+        if (present != (set.hits > 0))
+            std::abort();
+        if (present && set.hits == 1
+            && hit
+                != view
+                    + static_cast<std::ptrdiff_t>(view_len - set.needle_len))
+            std::abort();
+    }
+
+    size_t bench_count_matches_strstr(const char *view,
+                                      size_t view_len,
+                                      const char *needle,
+                                      size_t needle_len)
+    {
+        size_t count = 0;
+        const char *cur = view;
+        const char *last_start = view + (view_len - needle_len);
+        while (cur <= last_start)
+        {
+            const char *hit = std::strstr(cur, needle);
+            if (hit == nullptr || hit > last_start)
+                break;
+            count++;
+            cur = hit + 1;
+        }
+        return count;
+    }
+
     bench_dataset bench_make_dataset(bench_data_kind kind,
                                      size_t data_len,
                                      size_t needle_len,
@@ -206,6 +290,10 @@ namespace
                 data_len, needle_len, place_at_end);
         if (kind == bench_data_kind::dense)
             return bench_make_dense_dataset(data_len, needle_len, place_at_end);
+        if (kind == bench_data_kind::flood)
+            return bench_make_flood_dataset(data_len, needle_len);
+        if (kind == bench_data_kind::many_hits)
+            return bench_make_many_hits_dataset(data_len, needle_len);
         return bench_make_random_dataset(data_len, needle_len, place_at_end);
     }
 
@@ -239,67 +327,191 @@ namespace
         return db;
     }
 
+    struct bench_alloc_stats
+    {
+        size_t allocations;
+        size_t live_bytes;
+        size_t peak_bytes;
+    };
+
+    bench_alloc_stats bench_alloc_current;
+
+    size_t bench_alloc_usable(void *ptr)
+    {
+#if defined(__GLIBC__)
+        return ptr != nullptr ? malloc_usable_size(ptr) : 0;
+#else
+        (void)ptr;
+        return 0;
+#endif
+    }
+
+    void bench_alloc_note(void *ptr)
+    {
+        const size_t usable = bench_alloc_usable(ptr);
+        bench_alloc_current.allocations++;
+        bench_alloc_current.live_bytes += usable;
+        if (bench_alloc_current.live_bytes > bench_alloc_current.peak_bytes)
+            bench_alloc_current.peak_bytes = bench_alloc_current.live_bytes;
+    }
+
+    void *bench_alloc_malloc(size_t size)
+    {
+        void *ptr = malloc(size);
+        bench_alloc_note(ptr);
+        return ptr;
+    }
+
+    void bench_alloc_free(void *ptr)
+    {
+        bench_alloc_current.live_bytes -= bench_alloc_usable(ptr);
+        free(ptr);
+    }
+
+    void *bench_alloc_calloc(size_t n, size_t size)
+    {
+        void *ptr = calloc(n, size);
+        bench_alloc_note(ptr);
+        return ptr;
+    }
+
+    void *bench_alloc_realloc(void *ptr, size_t size)
+    {
+        const size_t old_usable = bench_alloc_usable(ptr);
+        void *new_ptr = realloc(ptr, size);
+        const size_t new_usable = bench_alloc_usable(new_ptr);
+        bench_alloc_current.allocations++;
+        bench_alloc_current.live_bytes += new_usable - old_usable;
+        if (bench_alloc_current.live_bytes > bench_alloc_current.peak_bytes)
+            bench_alloc_current.peak_bytes = bench_alloc_current.live_bytes;
+        return new_ptr;
+    }
+
+    bool bench_measure_db_memory(const std::vector<uint8_t> &needle,
+                                 size_t needle_len,
+                                 size_t *retained_bytes,
+                                 size_t *peak_bytes)
+    {
+        static const matcha_allocator_t bench_alloc = { bench_alloc_malloc,
+                                                        bench_alloc_free,
+                                                        bench_alloc_calloc,
+                                                        bench_alloc_realloc };
+
+        const matcha_allocator_t *previous = matcha_get_allocator();
+        bench_alloc_current = {};
+        if (matcha_set_allocator(&bench_alloc) != MATCHA_SUCCESS)
+            return false;
+
+        matcha_spm_db_t *db = matcha_spm_db_create();
+        const bool ok = db != nullptr
+            && matcha_compile(db,
+                              needle_len,
+                              needle.data(),
+                              bench_needle_id,
+                              MATCHA_SPM_NO_FLAGS)
+                == MATCHA_SUCCESS;
+        if (ok)
+        {
+            *retained_bytes = bench_alloc_current.live_bytes;
+            *peak_bytes = bench_alloc_current.peak_bytes;
+        }
+        matcha_spm_db_destroy(db);
+        if (matcha_set_allocator(previous) != MATCHA_SUCCESS)
+            return false;
+        return ok;
+    }
+
     void bench_run_matcha(benchmark::State &state,
                           bench_data_kind kind,
                           size_t data_len,
                           size_t needle_len,
-                          bool place_at_end)
+                          bool place_at_end,
+                          size_t view_offset = 0)
     {
         const bench_dataset set =
             bench_make_dataset(kind, data_len, needle_len, place_at_end);
         matcha_spm_db_t *db = bench_compile_db(set.needle, set.needle_len);
 
+        size_t db_bytes = 0;
+        size_t compile_peak_bytes = 0;
+        if (!bench_measure_db_memory(
+                set.needle, set.needle_len, &db_bytes, &compile_peak_bytes))
+            std::abort();
+
+        const size_t view_len = data_len - view_offset;
+        const uint8_t *view = set.data.data() + view_offset;
+
         size_t reported = 0;
-        if (matcha_scan(db,
-                        set.data_len,
-                        set.data.data(),
-                        bench_record_event,
-                        &reported)
+        if (matcha_scan(db, view_len, view, bench_record_event, &reported)
             != MATCHA_SUCCESS)
             std::abort();
         if (reported != set.hits)
             std::abort();
 
+        state.counters["db_bytes"] =
+            benchmark::Counter(static_cast<double>(db_bytes));
+        state.counters["compile_peak_bytes"] =
+            benchmark::Counter(static_cast<double>(compile_peak_bytes));
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
+
         for (auto &&_ : state)
         {
             size_t hits = 0;
-            matcha_scan(
-                db, set.data_len, set.data.data(), bench_record_event, &hits);
+            matcha_scan(db, view_len, view, bench_record_event, &hits);
             benchmark::DoNotOptimize(hits);
         }
 
         matcha_spm_db_destroy(db);
         state.SetBytesProcessed(static_cast<int64_t>(state.iterations())
-                                * static_cast<int64_t>(data_len));
+                                * static_cast<int64_t>(view_len));
     }
 
     void bench_run_strstr(benchmark::State &state,
                           bench_data_kind kind,
                           size_t data_len,
                           size_t needle_len,
-                          bool place_at_end)
+                          bool place_at_end,
+                          size_t view_offset = 0)
     {
         const bench_dataset set =
             bench_make_dataset(kind, data_len, needle_len, place_at_end);
-        const char *haystack = reinterpret_cast<const char *>(set.data.data());
+        const char *view =
+            reinterpret_cast<const char *>(set.data.data()) + view_offset;
         const char *needle = reinterpret_cast<const char *>(set.needle.data());
+        const size_t view_len = data_len - view_offset;
 
-        const char *hit = std::strstr(haystack, needle);
-        if (place_at_end != (hit != nullptr))
-            std::abort();
-        if (hit != nullptr
-            && hit
-                != haystack
-                    + static_cast<std::ptrdiff_t>(data_len - needle_len))
-            std::abort();
+        if (set.hits > 1)
+        {
+            if (bench_count_matches_strstr(
+                    view, view_len, needle, set.needle_len)
+                != set.hits)
+                std::abort();
+        }
+        else
+        {
+            const char *hit = std::strstr(view, needle);
+            bench_check_first_hit(set, hit != nullptr, hit, view, view_len);
+        }
+
+        state.counters["db_bytes"] = benchmark::Counter(0.0);
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
 
         for (auto &&_ : state)
         {
-            benchmark::DoNotOptimize(std::strstr(haystack, needle));
+            if (set.hits > 1)
+            {
+                benchmark::DoNotOptimize(bench_count_matches_strstr(
+                    view, view_len, needle, set.needle_len));
+            }
+            else
+            {
+                benchmark::DoNotOptimize(std::strstr(view, needle));
+            }
         }
 
         state.SetBytesProcessed(static_cast<int64_t>(state.iterations())
-                                * static_cast<int64_t>(data_len));
+                                * static_cast<int64_t>(view_len));
     }
 #ifdef MATCHA_HAVE_VECTORSCAN
     int bench_hs_record_event(unsigned int id,
@@ -341,7 +553,8 @@ namespace
                               bench_data_kind kind,
                               size_t data_len,
                               size_t needle_len,
-                              bool place_at_end)
+                              bool place_at_end,
+                              size_t view_offset = 0)
     {
         const bench_dataset set =
             bench_make_dataset(kind, data_len, needle_len, place_at_end);
@@ -350,10 +563,21 @@ namespace
         if (hs_alloc_scratch(db, &scratch) != HS_SUCCESS)
             std::abort();
 
+        size_t db_bytes = 0;
+        size_t scratch_bytes = 0;
+        if (hs_database_size(db, &db_bytes) != HS_SUCCESS
+            || hs_scratch_size(scratch, &scratch_bytes) != HS_SUCCESS)
+            std::abort();
+
+        const char *view =
+            reinterpret_cast<const char *>(set.data.data()) + view_offset;
+        const unsigned int view_len =
+            static_cast<unsigned int>(data_len - view_offset);
+
         size_t reported = 0;
         if (hs_scan(db,
-                    reinterpret_cast<const char *>(set.data.data()),
-                    static_cast<unsigned int>(set.data_len),
+                    view,
+                    view_len,
                     0,
                     scratch,
                     bench_hs_record_event,
@@ -363,56 +587,252 @@ namespace
         if (reported != set.hits)
             std::abort();
 
+        state.counters["db_bytes"] =
+            benchmark::Counter(static_cast<double>(db_bytes));
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] =
+            benchmark::Counter(static_cast<double>(scratch_bytes));
+
         for (auto &&_ : state)
         {
             size_t hits = 0;
-            hs_scan(db,
-                    reinterpret_cast<const char *>(set.data.data()),
-                    static_cast<unsigned int>(set.data_len),
-                    0,
-                    scratch,
-                    bench_hs_record_event,
-                    &hits);
+            hs_scan(
+                db, view, view_len, 0, scratch, bench_hs_record_event, &hits);
             benchmark::DoNotOptimize(hits);
         }
 
         hs_free_scratch(scratch);
         hs_free_database(db);
         state.SetBytesProcessed(static_cast<int64_t>(state.iterations())
-                                * static_cast<int64_t>(data_len));
+                                * static_cast<int64_t>(view_len));
     }
 #endif
 
 #ifdef MATCHA_HAVE_STRINGZILLA
+    size_t bench_count_matches_sz(const char *view,
+                                  size_t view_len,
+                                  const char *needle,
+                                  size_t needle_len)
+    {
+        size_t count = 0;
+        const char *cur = view;
+        size_t remaining = view_len;
+        while (remaining >= needle_len)
+        {
+            const char *hit = sz_find(cur, remaining, needle, needle_len);
+            if (hit == nullptr)
+                break;
+            count++;
+            const size_t advance = static_cast<size_t>(hit - cur) + 1;
+            cur += advance;
+            remaining -= advance;
+        }
+        return count;
+    }
+
     void bench_run_stringzilla(benchmark::State &state,
                                bench_data_kind kind,
                                size_t data_len,
                                size_t needle_len,
-                               bool place_at_end)
+                               bool place_at_end,
+                               size_t view_offset = 0)
     {
         const bench_dataset set =
             bench_make_dataset(kind, data_len, needle_len, place_at_end);
-        const char *haystack = reinterpret_cast<const char *>(set.data.data());
+        const char *view =
+            reinterpret_cast<const char *>(set.data.data()) + view_offset;
         const char *needle = reinterpret_cast<const char *>(set.needle.data());
+        const size_t view_len = data_len - view_offset;
 
-        const char *hit =
-            sz_find(haystack, set.data_len, needle, set.needle_len);
-        if (place_at_end != (hit != nullptr))
-            std::abort();
-        if (hit != nullptr
-            && hit
-                != haystack
-                    + static_cast<std::ptrdiff_t>(data_len - needle_len))
-            std::abort();
+        if (set.hits > 1)
+        {
+            if (bench_count_matches_sz(view, view_len, needle, set.needle_len)
+                != set.hits)
+                std::abort();
+        }
+        else
+        {
+            const char *hit = sz_find(view, view_len, needle, set.needle_len);
+            bench_check_first_hit(set, hit != nullptr, hit, view, view_len);
+        }
+
+        state.counters["db_bytes"] = benchmark::Counter(0.0);
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
 
         for (auto &&_ : state)
         {
-            benchmark::DoNotOptimize(
-                sz_find(haystack, set.data_len, needle, set.needle_len));
+            if (set.hits > 1)
+            {
+                benchmark::DoNotOptimize(bench_count_matches_sz(
+                    view, view_len, needle, set.needle_len));
+            }
+            else
+            {
+                benchmark::DoNotOptimize(
+                    sz_find(view, view_len, needle, set.needle_len));
+            }
         }
 
         state.SetBytesProcessed(static_cast<int64_t>(state.iterations())
-                                * static_cast<int64_t>(data_len));
+                                * static_cast<int64_t>(view_len));
+    }
+#endif
+
+    constexpr size_t bench_chunk_calls = 64u;
+
+    bench_dataset bench_make_chunk_dataset(size_t chunk_len)
+    {
+        return bench_make_dataset(bench_data_kind::random,
+                                  chunk_len,
+                                  bench_default_needle_len,
+                                  false);
+    }
+
+    void bench_run_chunk_matcha(benchmark::State &state, size_t chunk_len)
+    {
+        const bench_dataset set = bench_make_chunk_dataset(chunk_len);
+        matcha_spm_db_t *db = bench_compile_db(set.needle, set.needle_len);
+
+        size_t db_bytes = 0;
+        size_t compile_peak_bytes = 0;
+        if (!bench_measure_db_memory(
+                set.needle, set.needle_len, &db_bytes, &compile_peak_bytes))
+            std::abort();
+
+        size_t reported = 0;
+        if (matcha_scan(
+                db, chunk_len, set.data.data(), bench_record_event, &reported)
+                != MATCHA_SUCCESS
+            || reported != set.hits)
+            std::abort();
+
+        state.counters["db_bytes"] =
+            benchmark::Counter(static_cast<double>(db_bytes));
+        state.counters["compile_peak_bytes"] =
+            benchmark::Counter(static_cast<double>(compile_peak_bytes));
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
+
+        for (auto &&_ : state)
+        {
+            size_t hits = 0;
+            for (size_t i = 0; i < bench_chunk_calls; i++)
+                matcha_scan(
+                    db, chunk_len, set.data.data(), bench_record_event, &hits);
+            benchmark::DoNotOptimize(hits);
+        }
+
+        matcha_spm_db_destroy(db);
+        state.SetItemsProcessed(static_cast<int64_t>(bench_chunk_calls)
+                                * static_cast<int64_t>(state.iterations()));
+    }
+
+    void bench_run_chunk_strstr(benchmark::State &state, size_t chunk_len)
+    {
+        const bench_dataset set = bench_make_chunk_dataset(chunk_len);
+        const char *haystack = reinterpret_cast<const char *>(set.data.data());
+        const char *needle = reinterpret_cast<const char *>(set.needle.data());
+
+        const char *first = std::strstr(haystack, needle);
+        bench_check_first_hit(
+            set, first != nullptr, first, haystack, chunk_len);
+
+        state.counters["db_bytes"] = benchmark::Counter(0.0);
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
+
+        for (auto &&_ : state)
+        {
+            const char *hit = nullptr;
+            for (size_t i = 0; i < bench_chunk_calls; i++)
+                hit = std::strstr(haystack, needle);
+            benchmark::DoNotOptimize(hit);
+        }
+
+        state.SetItemsProcessed(static_cast<int64_t>(bench_chunk_calls)
+                                * static_cast<int64_t>(state.iterations()));
+    }
+
+#ifdef MATCHA_HAVE_VECTORSCAN
+    void bench_run_chunk_vectorscan(benchmark::State &state, size_t chunk_len)
+    {
+        const bench_dataset set = bench_make_chunk_dataset(chunk_len);
+        hs_database_t *db = bench_compile_hs(set.needle, set.needle_len);
+        hs_scratch_t *scratch = nullptr;
+        if (hs_alloc_scratch(db, &scratch) != HS_SUCCESS)
+            std::abort();
+
+        size_t db_bytes = 0;
+        size_t scratch_bytes = 0;
+        if (hs_database_size(db, &db_bytes) != HS_SUCCESS
+            || hs_scratch_size(scratch, &scratch_bytes) != HS_SUCCESS)
+            std::abort();
+
+        size_t reported = 0;
+        if (hs_scan(db,
+                    reinterpret_cast<const char *>(set.data.data()),
+                    static_cast<unsigned int>(chunk_len),
+                    0,
+                    scratch,
+                    bench_hs_record_event,
+                    &reported)
+                != HS_SUCCESS
+            || reported != set.hits)
+            std::abort();
+
+        state.counters["db_bytes"] =
+            benchmark::Counter(static_cast<double>(db_bytes));
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] =
+            benchmark::Counter(static_cast<double>(scratch_bytes));
+
+        for (auto &&_ : state)
+        {
+            size_t hits = 0;
+            for (size_t i = 0; i < bench_chunk_calls; i++)
+                hs_scan(db,
+                        reinterpret_cast<const char *>(set.data.data()),
+                        static_cast<unsigned int>(chunk_len),
+                        0,
+                        scratch,
+                        bench_hs_record_event,
+                        &hits);
+            benchmark::DoNotOptimize(hits);
+        }
+
+        hs_free_scratch(scratch);
+        hs_free_database(db);
+        state.SetItemsProcessed(static_cast<int64_t>(bench_chunk_calls)
+                                * static_cast<int64_t>(state.iterations()));
+    }
+#endif
+
+#ifdef MATCHA_HAVE_STRINGZILLA
+    void bench_run_chunk_stringzilla(benchmark::State &state, size_t chunk_len)
+    {
+        const bench_dataset set = bench_make_chunk_dataset(chunk_len);
+        const char *haystack = reinterpret_cast<const char *>(set.data.data());
+        const char *needle = reinterpret_cast<const char *>(set.needle.data());
+
+        const char *first =
+            sz_find(haystack, chunk_len, needle, set.needle_len);
+        bench_check_first_hit(
+            set, first != nullptr, first, haystack, chunk_len);
+
+        state.counters["db_bytes"] = benchmark::Counter(0.0);
+        state.counters["compile_peak_bytes"] = benchmark::Counter(0.0);
+        state.counters["scratch_bytes"] = benchmark::Counter(0.0);
+
+        for (auto &&_ : state)
+        {
+            const char *hit = nullptr;
+            for (size_t i = 0; i < bench_chunk_calls; i++)
+                hit = sz_find(haystack, chunk_len, needle, set.needle_len);
+            benchmark::DoNotOptimize(hit);
+        }
+
+        state.SetItemsProcessed(static_cast<int64_t>(bench_chunk_calls)
+                                * static_cast<int64_t>(state.iterations()));
     }
 #endif
 } // namespace
@@ -486,6 +906,7 @@ BENCHMARK(BM_stringzilla_find_size)
 BENCHMARK(BM_stringzilla_miss_needle)
     ->Name("stringzilla/miss")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -505,6 +926,7 @@ BENCHMARK(BM_stringzilla_miss_needle)
 BENCHMARK(BM_stringzilla_find_needle)
     ->Name("stringzilla/find")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -558,6 +980,65 @@ BENCHMARK_CAPTURE(BM_stringzilla_offensive,
     ->ArgName("needle_len")
     ->Args({ 16 })
     ->Args({ 33 });
+
+void BM_stringzilla_flood(benchmark::State &state)
+{
+    bench_run_stringzilla(state,
+                          bench_data_kind::flood,
+                          bench_offensive_data_len,
+                          static_cast<size_t>(state.range(0)),
+                          true);
+}
+
+void BM_stringzilla_many_hits(benchmark::State &state)
+{
+    bench_run_stringzilla(state,
+                          bench_data_kind::many_hits,
+                          bench_offensive_data_len,
+                          static_cast<size_t>(state.range(0)),
+                          false);
+}
+
+void BM_stringzilla_unaligned(benchmark::State &state)
+{
+    bench_run_stringzilla(state,
+                          bench_data_kind::random,
+                          bench_default_data_len,
+                          bench_default_needle_len,
+                          true,
+                          static_cast<size_t>(state.range(0)));
+}
+
+void BM_stringzilla_chunk(benchmark::State &state)
+{
+    bench_run_chunk_stringzilla(state, static_cast<size_t>(state.range(0)));
+}
+
+BENCHMARK(BM_stringzilla_flood)
+    ->Name("stringzilla/flood")
+    ->ArgName("needle_len")
+    ->Args({ 4 })
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_stringzilla_many_hits)
+    ->Name("stringzilla/many_hits")
+    ->ArgName("needle_len")
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_stringzilla_unaligned)
+    ->Name("stringzilla/unaligned")
+    ->ArgName("offset")
+    ->Args({ 1 })
+    ->Args({ 7 })
+    ->Args({ 15 });
+
+BENCHMARK(BM_stringzilla_chunk)
+    ->Name("stringzilla/chunk")
+    ->ArgName("chunk_len")
+    ->Args({ 64 })
+    ->Args({ 256 });
 #endif
 
 #ifdef MATCHA_HAVE_VECTORSCAN
@@ -629,6 +1110,7 @@ BENCHMARK(BM_vectorscan_find_size)
 BENCHMARK(BM_vectorscan_miss_needle)
     ->Name("vectorscan/miss")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -648,6 +1130,7 @@ BENCHMARK(BM_vectorscan_miss_needle)
 BENCHMARK(BM_vectorscan_find_needle)
     ->Name("vectorscan/find")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -701,6 +1184,65 @@ BENCHMARK_CAPTURE(BM_vectorscan_offensive,
     ->ArgName("needle_len")
     ->Args({ 16 })
     ->Args({ 33 });
+
+void BM_vectorscan_flood(benchmark::State &state)
+{
+    bench_run_vectorscan(state,
+                         bench_data_kind::flood,
+                         bench_offensive_data_len,
+                         static_cast<size_t>(state.range(0)),
+                         true);
+}
+
+void BM_vectorscan_many_hits(benchmark::State &state)
+{
+    bench_run_vectorscan(state,
+                         bench_data_kind::many_hits,
+                         bench_offensive_data_len,
+                         static_cast<size_t>(state.range(0)),
+                         false);
+}
+
+void BM_vectorscan_unaligned(benchmark::State &state)
+{
+    bench_run_vectorscan(state,
+                         bench_data_kind::random,
+                         bench_default_data_len,
+                         bench_default_needle_len,
+                         true,
+                         static_cast<size_t>(state.range(0)));
+}
+
+void BM_vectorscan_chunk(benchmark::State &state)
+{
+    bench_run_chunk_vectorscan(state, static_cast<size_t>(state.range(0)));
+}
+
+BENCHMARK(BM_vectorscan_flood)
+    ->Name("vectorscan/flood")
+    ->ArgName("needle_len")
+    ->Args({ 4 })
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_vectorscan_many_hits)
+    ->Name("vectorscan/many_hits")
+    ->ArgName("needle_len")
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_vectorscan_unaligned)
+    ->Name("vectorscan/unaligned")
+    ->ArgName("offset")
+    ->Args({ 1 })
+    ->Args({ 7 })
+    ->Args({ 15 });
+
+BENCHMARK(BM_vectorscan_chunk)
+    ->Name("vectorscan/chunk")
+    ->ArgName("chunk_len")
+    ->Args({ 64 })
+    ->Args({ 256 });
 #endif
 
 void BM_matcha_scan_miss_size(benchmark::State &state)
@@ -836,6 +1378,7 @@ BENCHMARK(BM_strstr_find_size)
 BENCHMARK(BM_matcha_scan_miss_needle)
     ->Name("matcha_scan/miss")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -855,6 +1398,7 @@ BENCHMARK(BM_matcha_scan_miss_needle)
 BENCHMARK(BM_matcha_scan_find_needle)
     ->Name("matcha_scan/find")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -874,6 +1418,7 @@ BENCHMARK(BM_matcha_scan_find_needle)
 BENCHMARK(BM_strstr_miss_needle)
     ->Name("strstr/miss")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -893,6 +1438,7 @@ BENCHMARK(BM_strstr_miss_needle)
 BENCHMARK(BM_strstr_find_needle)
     ->Name("strstr/find")
     ->ArgName("needle_len")
+    ->Args({ 1 })
     ->Args({ 2 })
     ->Args({ 4 })
     ->Args({ 8 })
@@ -978,6 +1524,124 @@ BENCHMARK_CAPTURE(BM_strstr_offensive, dense_find, bench_data_kind::dense, true)
     ->ArgName("needle_len")
     ->Args({ 16 })
     ->Args({ 33 });
+
+void BM_matcha_scan_flood(benchmark::State &state)
+{
+    bench_run_matcha(state,
+                     bench_data_kind::flood,
+                     bench_offensive_data_len,
+                     static_cast<size_t>(state.range(0)),
+                     true);
+}
+
+void BM_matcha_scan_many_hits(benchmark::State &state)
+{
+    bench_run_matcha(state,
+                     bench_data_kind::many_hits,
+                     bench_offensive_data_len,
+                     static_cast<size_t>(state.range(0)),
+                     false);
+}
+
+void BM_matcha_scan_unaligned(benchmark::State &state)
+{
+    bench_run_matcha(state,
+                     bench_data_kind::random,
+                     bench_default_data_len,
+                     bench_default_needle_len,
+                     true,
+                     static_cast<size_t>(state.range(0)));
+}
+
+void BM_matcha_scan_chunk(benchmark::State &state)
+{
+    bench_run_chunk_matcha(state, static_cast<size_t>(state.range(0)));
+}
+
+void BM_strstr_flood(benchmark::State &state)
+{
+    bench_run_strstr(state,
+                     bench_data_kind::flood,
+                     bench_offensive_data_len,
+                     static_cast<size_t>(state.range(0)),
+                     true);
+}
+
+void BM_strstr_many_hits(benchmark::State &state)
+{
+    bench_run_strstr(state,
+                     bench_data_kind::many_hits,
+                     bench_offensive_data_len,
+                     static_cast<size_t>(state.range(0)),
+                     false);
+}
+
+void BM_strstr_unaligned(benchmark::State &state)
+{
+    bench_run_strstr(state,
+                     bench_data_kind::random,
+                     bench_default_data_len,
+                     bench_default_needle_len,
+                     true,
+                     static_cast<size_t>(state.range(0)));
+}
+
+void BM_strstr_chunk(benchmark::State &state)
+{
+    bench_run_chunk_strstr(state, static_cast<size_t>(state.range(0)));
+}
+
+BENCHMARK(BM_matcha_scan_flood)
+    ->Name("matcha_scan/flood")
+    ->ArgName("needle_len")
+    ->Args({ 4 })
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_matcha_scan_many_hits)
+    ->Name("matcha_scan/many_hits")
+    ->ArgName("needle_len")
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_matcha_scan_unaligned)
+    ->Name("matcha_scan/unaligned")
+    ->ArgName("offset")
+    ->Args({ 1 })
+    ->Args({ 7 })
+    ->Args({ 15 });
+
+BENCHMARK(BM_matcha_scan_chunk)
+    ->Name("matcha_scan/chunk")
+    ->ArgName("chunk_len")
+    ->Args({ 64 })
+    ->Args({ 256 });
+
+BENCHMARK(BM_strstr_flood)
+    ->Name("strstr/flood")
+    ->ArgName("needle_len")
+    ->Args({ 4 })
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_strstr_many_hits)
+    ->Name("strstr/many_hits")
+    ->ArgName("needle_len")
+    ->Args({ 16 })
+    ->Args({ 33 });
+
+BENCHMARK(BM_strstr_unaligned)
+    ->Name("strstr/unaligned")
+    ->ArgName("offset")
+    ->Args({ 1 })
+    ->Args({ 7 })
+    ->Args({ 15 });
+
+BENCHMARK(BM_strstr_chunk)
+    ->Name("strstr/chunk")
+    ->ArgName("chunk_len")
+    ->Args({ 64 })
+    ->Args({ 256 });
 
 int main(int argc, char **argv)
 {
