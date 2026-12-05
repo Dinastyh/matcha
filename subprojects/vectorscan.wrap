@@ -3,3 +3,4 @@ directory = vectorscan-vectorscan-5.4.14
 source_url = https://github.com/VectorCamp/vectorscan/archive/refs/tags/vectorscan/5.4.14.tar.gz
 source_filename = vectorscan-5.4.14.tar.gz
 source_hash = 8a035e5a7e769f3793d50645a17042bcd601a2f9835b32c535eae7b1a9b9f0e0
+patch_directory = vectorscan
