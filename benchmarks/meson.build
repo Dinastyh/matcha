@@ -32,6 +32,13 @@ if ragel_prog.found() and boost_found
     'RAGEL': ragel_prog.full_path(),
   }
 
+  if vectorscan_build_type == 'Release'
+    vectorscan_defs += {
+      'CMAKE_C_FLAGS_RELEASE': '-O2 -DNDEBUG',
+      'CMAKE_CXX_FLAGS_RELEASE': '-O2 -DNDEBUG',
+    }
+  endif
+
   if dispatch in ['runtime', 'ifunc']
     vectorscan_defs += {'FAT_RUNTIME': 'ON', 'NO_SIMDE_IN_FAT': 'ON'}
   else
