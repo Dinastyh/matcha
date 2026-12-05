@@ -50,8 +50,8 @@ ninja -C build
 ```
 
 The first command reads the project and prepares the `build` folder. The
-second command compiles everything. The project builds with `-O2` and debug
-info by default.
+second command compiles everything. The project builds with `-O2` by
+default (debug info and sanitizers are off, see the options below).
 
 To install the library and headers on your system:
 
@@ -69,6 +69,8 @@ You can change options when you run `meson setup`, or later with
 | `param_checks` | `true` / `false` | Check function arguments (NULL pointers, empty needles). `false` removes those checks for more speed, but wrong arguments then cause undefined behavior. |
 | `dispatch` | `runtime` / `ifunc` / `static` | How `matcha_scan()` picks the SIMD code: `runtime` picks the best one for your CPU when the program starts (default), `ifunc` lets the system loader pick it, `static` always calls one fixed implementation. |
 | `dispatch_isa` | `base` / `sse2` / `avx2` / `avx512f` / `neon` | Only used with `dispatch=static`: which implementation to call. |
+| `sanitizers` | `none` / `undefined` / `address` / `memory` / `address,undefined` / `memory,undefined` | Build the library and tests with sanitizers for testing. An active build also compiles with `-g` and frame pointers. See "Testing with sanitizers" below. |
+| `benchmarks` | `auto` / `enabled` / `disabled` | Build the benchmark. `auto` (default) builds it when Google Benchmark is found. |
 
 Example: a build without argument checks, fixed to AVX2:
 
@@ -87,13 +89,50 @@ This runs two tests:
 1. **c11-public-api** — always runs. It checks that the public headers can be
    used from a plain C11 program.
 2. **Unitary Tests** — runs only if Criterion is installed. These are the
-   detailed unit tests for SPM.
+   detailed unit tests for SPM. In a memory-sanitizer build this suite is
+   skipped, see below.
 
 If a test fails, see why with:
 
 ```sh
 meson test -C build --print-errorlogs
 ```
+
+### Testing with sanitizers
+
+The library and its tests can be built with sanitizers: UBSan (`undefined`),
+ASan (`address`) and MSan (`memory`), alone or in the combinations shown in
+the options table. A sanitized build compiles with `-fsanitize=...`, `-g`
+and `-fno-omit-frame-pointer`.
+
+Sanitizer settings are fixed when you run `meson setup`, so use a dedicated
+build folder for them:
+
+```sh
+CC=clang meson setup build-san -Dsanitizers=memory,undefined -Dbenchmarks=disabled
+meson test -C build-san
+```
+
+Notes:
+
+- MemorySanitizer only exists in Clang, so a `memory` build must use
+  `CC=clang`. GCC does not support it.
+- ASan and MSan cannot be combined in one build. For the classic combo use
+  `-Dsanitizers=address,undefined`; it runs the full test suite, including
+  the Criterion unit tests, which then run with ASan+UBSan checks of their
+  own.
+- In a `memory` build the `Unitary Tests` suite is skipped: Criterion and its
+  system dependency libgit2 are not instrumented, so MSan reports false
+  errors inside their code, and the Criterion test sandbox then crashes. The
+  `c11-public-api` test still runs and checks the library itself.
+- `memory` builds link the shared library with `-Wl,-z,undefs`: Clang never
+  links the MSan runtime into shared libraries (only into executables), so
+  `libmatcha.so` keeps its MSan symbols undefined and the instrumented
+  executable provides them at run time.
+- Pass `-Dbenchmarks=disabled` to Clang builds. The vendored VectorScan
+  5.4.14 does not compile with recent Clang versions (a pre-existing issue,
+  not caused by the sanitizers). The default `auto` keeps the old behavior
+  for GCC builds.
 
 ## How to benchmark
 

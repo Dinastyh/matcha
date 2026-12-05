@@ -26,3 +26,26 @@ option(
   value: 'base',
   description: 'Implementation called by matcha_scan() when dispatch=static.',
 )
+option(
+  'sanitizers',
+  type: 'combo',
+  choices: ['none', 'undefined', 'address', 'memory', 'address,undefined',
+            'memory,undefined'],
+  value: 'none',
+  description: 'Instrument the library and tests with sanitizers for' +
+               ' testing: undefined (UBSan), address (ASan), memory' +
+               ' (MSan, clang only, every linked dependency must be' +
+               ' instrumented too), or a clang-supported combination of' +
+               ' them. While active this also enables -g and frame' +
+               ' pointers. Memory builds skip the criterion suite:' +
+               ' its sandbox and system dependencies are not' +
+               ' instrumented.',
+)
+option(
+  'benchmarks',
+  type: 'combo',
+  choices: ['auto', 'enabled', 'disabled'],
+  value: 'auto',
+  description: 'Build the SPM benchmarks (requires google/benchmark and' +
+               ' its dependency chain).',
+)

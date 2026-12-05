@@ -1,5 +1,6 @@
 /build*/
 /.cache/
+benchmarks/results/
 compile_commands.json
 subprojects/*
 !subprojects/*.wrap

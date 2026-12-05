@@ -7,7 +7,8 @@ project(
     'warning_level=3',
     'c_std=c23',
     'default_library=both',
-    'buildtype=debugoptimized',
+    'optimization=2',
+    'debug=false',
   ],
 )
 
@@ -16,7 +17,18 @@ cc = meson.get_compiler('c')
 # Public API headers
 pub_inc = include_directories('lib')
 
-subdir('lib/Matcha')  # generates Matcha/version.h from the project version
+matcha_sanitizer_args = []
+matcha_sanitizer_link_args = []
+sanitizers = get_option('sanitizers')
+if sanitizers != 'none'
+  matcha_sanitizer_args += ['-fsanitize=@0@'.format(sanitizers), '-fno-omit-frame-pointer', '-g']
+  matcha_sanitizer_link_args += matcha_sanitizer_args
+  if sanitizers.contains('memory')
+    matcha_sanitizer_link_args += ['-Wl,-z,undefs']
+  endif
+endif
+
+subdir('lib/Matcha') # generates Matcha/version.h from the project version
 
 subdir('src')
 
@@ -24,10 +36,11 @@ matcha_lib = library(
   'matcha',
   matcha_sources,
   include_directories: matcha_internal_incs,
-  c_args: matcha_config_args + ['-DMATCHA_BUILDING'],
+  c_args: matcha_config_args + ['-DMATCHA_BUILDING'] + matcha_sanitizer_args,
   gnu_symbol_visibility: 'hidden',
   version: meson.project_version(),
   soversion: '0',
+  link_args: matcha_sanitizer_link_args,
   install: true,
 )
 
@@ -63,6 +76,8 @@ c11_public_api = executable(
   files('tests/public_api_c11.c'),
   include_directories: pub_inc,
   link_with: matcha_lib,
+  c_args: matcha_sanitizer_args,
+  link_args: matcha_sanitizer_link_args,
   override_options: ['c_std=c11'],
 )
 test('c11-public-api', c11_public_api)
@@ -72,8 +87,9 @@ if criterion.found()
   subdir('tests')
 endif
 
-benchmark_dep = dependency('benchmark', required: false)
-if benchmark_dep.found()
+benchmarks = get_option('benchmarks')
+benchmark_dep = dependency('benchmark', required: benchmarks == 'enabled')
+if benchmarks != 'disabled' and benchmark_dep.found()
   add_languages('cpp', required: true, native: false)
   subdir('benchmarks')
 endif
