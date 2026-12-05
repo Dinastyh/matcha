@@ -600,3 +600,51 @@ Test(spm_scan, randomized_matches_reference)
         }
     }
 }
+
+Test(spm_scan, dense_hostile_matches_reference)
+{
+    static const size_t needle_sizes[] = {
+        1, 2, 3, 15, 16, 17, 31, 32, 33, 64
+    };
+    uint8_t data[256];
+    uint8_t needle[64];
+
+    for (size_t s = 0; s < sizeof(needle_sizes) / sizeof(needle_sizes[0]); s++)
+    {
+        const size_t needle_len = needle_sizes[s];
+
+        test_rng_seed((uint32_t)(needle_len * 31u + 7u));
+        test_rng_fill(needle, needle_len);
+
+        /* Periodic needle: every position passes a naive prefix/suffix
+         * filter, the worst case for the scan window loop. */
+        if (needle_len == 16)
+        {
+            for (size_t i = 0; i < needle_len; i++)
+                needle[i] = (uint8_t)('a' + (i & 1u));
+        }
+
+        /* Dense: half of the bytes are the needle's first or last byte,
+         * so a large fraction of window positions passes the filter. */
+        for (size_t i = 0; i < sizeof(data); i++)
+            data[i] = (i & 1u) == 0 ? needle[0] : needle[needle_len - 1];
+        test_check_scan(needle, needle_len, data, sizeof(data), 7);
+
+        memcpy(data + sizeof(data) - needle_len, needle, needle_len);
+        test_check_scan(needle, needle_len, data, sizeof(data), 7);
+
+        /* Hostile: the needle repeated with one byte flipped per period,
+         * so almost every window position passes the filter. */
+        const size_t flip_index = needle_len / 2;
+        for (size_t i = 0; i < sizeof(data); i++)
+        {
+            const size_t unit = i % needle_len;
+            data[i] = unit == flip_index ? (uint8_t)(needle[unit] ^ 0x5Au)
+                                         : needle[unit];
+        }
+        test_check_scan(needle, needle_len, data, sizeof(data), 7);
+
+        memcpy(data + sizeof(data) - needle_len, needle, needle_len);
+        test_check_scan(needle, needle_len, data, sizeof(data), 7);
+    }
+}

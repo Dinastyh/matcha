@@ -15,4 +15,43 @@ struct matcha_spm_db
     matcha_u32 id;
 };
 
+matcha_error_t spm_scan_scalar(const matcha_spm_db_t *db,
+                               const matcha_u8 *data,
+                               size_t off,
+                               size_t last_start,
+                               matcha_event_handler_t on_event,
+                               void *context);
+
+matcha_error_t spm_scan_base(const matcha_spm_db_t *db,
+                             size_t data_len,
+                             const matcha_u8 *data,
+                             matcha_event_handler_t on_event,
+                             void *context);
+
+#if defined(__i386__) || defined(__x86_64__)
+matcha_error_t matcha_scan_sse2(const matcha_spm_db_t *db,
+                                size_t data_len,
+                                const matcha_u8 *data,
+                                matcha_event_handler_t on_event,
+                                void *context);
+
+matcha_error_t matcha_scan_avx2(const matcha_spm_db_t *db,
+                                size_t data_len,
+                                const matcha_u8 *data,
+                                matcha_event_handler_t on_event,
+                                void *context);
+
+matcha_error_t matcha_scan_avx512f(const matcha_spm_db_t *db,
+                                   size_t data_len,
+                                   const matcha_u8 *data,
+                                   matcha_event_handler_t on_event,
+                                   void *context);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+matcha_error_t matcha_scan_neon(const matcha_spm_db_t *db,
+                                size_t data_len,
+                                const matcha_u8 *data,
+                                matcha_event_handler_t on_event,
+                                void *context);
+#endif
+
 #endif // !MATCHA_SPM_INTERNAL_H

@@ -17,6 +17,12 @@
 
 #define MATCHA_FFS(M) __builtin_ffs(M)
 #define MATCHA_CTZ(M) __builtin_ctz(M)
+#define MATCHA_POPCOUNT(M) __builtin_popcount(M)
 #define MATCHA_CLEAR_LEFT_MOST(M) ((M) & ((M) - 1))
+#if defined(__GNUC__) || defined(__clang__)
+#    define MATCHA_PREFETCH(...) __builtin_prefetch(__VA_ARGS__)
+#else
+#    define MATCHA_PREFETCH(...)
+#endif
 
 #endif // !MATCHA_UTILS_OPERATOR_H
