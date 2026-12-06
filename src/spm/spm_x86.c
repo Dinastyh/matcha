@@ -12,16 +12,16 @@
 #    define MATCHA_SPM_BATCH_CANDIDATES 2
 
 MATCHA_TARGET("sse2")
-static inline matcha_u32 spm_sse2_first_last_mask(const __m128i first,
-                                                  const __m128i last,
-                                                  const matcha_u8 *window,
-                                                  size_t needle_len)
+static inline matcha_u32 spm_sse2_filter_mask(const __m128i filter0,
+                                              const __m128i filter1,
+                                              const matcha_u8 *window,
+                                              size_t off0,
+                                              size_t off1)
 {
-    const __m128i read_first = _mm_loadu_si128((const __m128i *)window);
-    const __m128i read_last =
-        _mm_loadu_si128((const __m128i *)(window + needle_len - 1));
-    return _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(first, read_first),
-                                           _mm_cmpeq_epi8(last, read_last)));
+    const __m128i read0 = _mm_loadu_si128((const __m128i *)(window + off0));
+    const __m128i read1 = _mm_loadu_si128((const __m128i *)(window + off1));
+    return (matcha_u32)_mm_movemask_epi8(_mm_and_si128(
+        _mm_cmpeq_epi8(filter0, read0), _mm_cmpeq_epi8(filter1, read1)));
 }
 
 MATCHA_TARGET("sse2")
@@ -42,7 +42,7 @@ static inline matcha_u32 spm_sse2_middle_mask(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     __m128i mid = _mm_set1_epi8((char)-1);
-    for (size_t i = 1; i + 1 < db->needle_len; i++)
+    for (size_t i = 0; i < db->needle_len; i++)
         mid = _mm_and_si128(
             mid,
             _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(data + off + i)),
@@ -117,8 +117,8 @@ static matcha_error_t spm_sse2_scan_short(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const __m128i first = _mm_set1_epi8((char)needle[0]);
-    const __m128i last = _mm_set1_epi8((char)needle[needle_len - 1]);
+    const __m128i filter0 = _mm_set1_epi8((char)needle[db->filter_off0]);
+    const __m128i filter1 = _mm_set1_epi8((char)needle[db->filter_off1]);
 
     matcha_u8 pad[16] = { 0 };
     (void)memcpy(pad, needle, needle_len);
@@ -130,8 +130,8 @@ static matcha_error_t spm_sse2_scan_short(const matcha_spm_db_t *db,
     size_t off = 0;
     for (; off + 15 <= last_start; off += 16)
     {
-        matcha_u32 mask =
-            spm_sse2_first_last_mask(first, last, data + off, needle_len);
+        matcha_u32 mask = spm_sse2_filter_mask(
+            filter0, filter1, data + off, db->filter_off0, db->filter_off1);
         if (mask == 0)
             continue;
 
@@ -150,7 +150,7 @@ static matcha_error_t spm_sse2_scan_short(const matcha_spm_db_t *db,
                 const size_t pos = off + MATCHA_CTZ(mask);
                 const bool verified = pos + 16 <= data_len
                     ? spm_sse2_verify16(data + pos, needle_vec, lane_mask)
-                    : spm_middle_matches(db, data, pos);
+                    : memcmp(data + pos, needle, needle_len) == 0;
                 if (verified)
                 {
                     const matcha_error_t err =
@@ -175,15 +175,15 @@ static matcha_error_t spm_sse2_scan_long(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const __m128i first = _mm_set1_epi8((char)needle[0]);
-    const __m128i last = _mm_set1_epi8((char)needle[needle_len - 1]);
+    const __m128i filter0 = _mm_set1_epi8((char)needle[db->filter_off0]);
+    const __m128i filter1 = _mm_set1_epi8((char)needle[db->filter_off1]);
 
     const size_t last_start = data_len - needle_len;
     size_t off = 0;
     for (; off + 15 <= last_start; off += 16)
     {
-        const matcha_u32 mask =
-            spm_sse2_first_last_mask(first, last, data + off, needle_len);
+        const matcha_u32 mask = spm_sse2_filter_mask(
+            filter0, filter1, data + off, db->filter_off0, db->filter_off1);
         const matcha_error_t err = spm_emit_filtered_candidates(
             db, data, off, mask, on_event, context);
         if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
@@ -218,17 +218,16 @@ matcha_error_t matcha_scan_sse2(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("avx2")
-static inline matcha_u32 spm_avx2_first_last_mask(const __m256i first,
-                                                  const __m256i last,
-                                                  const matcha_u8 *window,
-                                                  size_t needle_len)
+static inline matcha_u32 spm_avx2_filter_mask(const __m256i filter0,
+                                              const __m256i filter1,
+                                              const matcha_u8 *window,
+                                              size_t off0,
+                                              size_t off1)
 {
-    const __m256i read_first = _mm256_loadu_si256((const __m256i *)window);
-    const __m256i read_last =
-        _mm256_loadu_si256((const __m256i *)(window + needle_len - 1));
-    return _mm256_movemask_epi8(
-        _mm256_and_si256(_mm256_cmpeq_epi8(first, read_first),
-                         _mm256_cmpeq_epi8(last, read_last)));
+    const __m256i read0 = _mm256_loadu_si256((const __m256i *)(window + off0));
+    const __m256i read1 = _mm256_loadu_si256((const __m256i *)(window + off1));
+    return (matcha_u32)_mm256_movemask_epi8(_mm256_and_si256(
+        _mm256_cmpeq_epi8(filter0, read0), _mm256_cmpeq_epi8(filter1, read1)));
 }
 
 MATCHA_TARGET("avx2")
@@ -249,7 +248,7 @@ static inline matcha_u32 spm_avx2_middle_mask(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     __m256i mid = _mm256_set1_epi8((char)-1);
-    for (size_t i = 1; i + 1 < db->needle_len; i++)
+    for (size_t i = 0; i < db->needle_len; i++)
         mid = _mm256_and_si256(
             mid,
             _mm256_cmpeq_epi8(
@@ -312,8 +311,8 @@ static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const __m256i first = _mm256_set1_epi8((char)needle[0]);
-    const __m256i last = _mm256_set1_epi8((char)needle[needle_len - 1]);
+    const __m256i filter0 = _mm256_set1_epi8((char)needle[db->filter_off0]);
+    const __m256i filter1 = _mm256_set1_epi8((char)needle[db->filter_off1]);
 
     matcha_u8 pad[32] = { 0 };
     (void)memcpy(pad, needle, needle_len);
@@ -325,8 +324,8 @@ static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
     size_t off = 0;
     for (; off + 31 <= last_start; off += 32)
     {
-        matcha_u32 mask =
-            spm_avx2_first_last_mask(first, last, data + off, needle_len);
+        matcha_u32 mask = spm_avx2_filter_mask(
+            filter0, filter1, data + off, db->filter_off0, db->filter_off1);
         if (mask == 0)
             continue;
 
@@ -345,7 +344,7 @@ static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
                 const size_t pos = off + MATCHA_CTZ(mask);
                 const bool verified = pos + 32 <= data_len
                     ? spm_avx2_verify32(data + pos, needle_vec, lane_mask)
-                    : spm_middle_matches(db, data, pos);
+                    : memcmp(data + pos, needle, needle_len) == 0;
                 if (verified)
                 {
                     const matcha_error_t err =
@@ -370,15 +369,15 @@ static matcha_error_t spm_avx2_scan_long(const matcha_spm_db_t *db,
 {
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const __m256i first = _mm256_set1_epi8((char)needle[0]);
-    const __m256i last = _mm256_set1_epi8((char)needle[needle_len - 1]);
+    const __m256i filter0 = _mm256_set1_epi8((char)needle[db->filter_off0]);
+    const __m256i filter1 = _mm256_set1_epi8((char)needle[db->filter_off1]);
 
     const size_t last_start = data_len - needle_len;
     size_t off = 0;
     for (; off + 31 <= last_start; off += 32)
     {
-        const matcha_u32 mask =
-            spm_avx2_first_last_mask(first, last, data + off, needle_len);
+        const matcha_u32 mask = spm_avx2_filter_mask(
+            filter0, filter1, data + off, db->filter_off0, db->filter_off1);
         const matcha_error_t err = spm_emit_filtered_candidates(
             db, data, off, mask, on_event, context);
         if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
@@ -542,25 +541,24 @@ matcha_error_t matcha_scan_avx512f(const matcha_spm_db_t *db,
 
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const __m512i first = _mm512_set1_epi8((char)needle[0]);
-    const __m512i last = _mm512_set1_epi8((char)needle[needle_len - 1]);
+    const __m512i filter0 = _mm512_set1_epi8((char)needle[db->filter_off0]);
+    const __m512i filter1 = _mm512_set1_epi8((char)needle[db->filter_off1]);
 
     const size_t last_start = data_len - needle_len;
     size_t off = 0;
     for (; off + 63 <= last_start; off += 64)
     {
-        const __m512i read_first = _mm512_loadu_si512(data + off);
-        const __m512i read_last =
-            _mm512_loadu_si512(data + off + needle_len - 1);
+        const __m512i read0 = _mm512_loadu_si512(data + off + db->filter_off0);
+        const __m512i read1 = _mm512_loadu_si512(data + off + db->filter_off1);
 
-        const __m512i first_zeros = _mm512_xor_si512(read_first, first);
-        const __m512i zeros =
-            _mm512_ternarylogic_epi32(first_zeros, read_last, last, 0xf6);
+        const __m512i zeros = _mm512_ternarylogic_epi32(
+            _mm512_xor_si512(read0, filter0), read1, filter1, 0xf6);
 
         matcha_u32 mask = spm_avx512_zero_byte_mask(zeros);
         while (mask != 0)
         {
-            const size_t base = off + 4 * (size_t)MATCHA_CTZ(mask);
+            const size_t base =
+                off + db->filter_off0 + 4 * (size_t)MATCHA_CTZ(mask);
             const matcha_error_t err =
                 spm_avx512_emit_dword(db, data, base, on_event, context);
             if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))

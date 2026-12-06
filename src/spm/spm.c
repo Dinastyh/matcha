@@ -41,6 +41,13 @@ matcha_error_t matcha_compile(matcha_spm_db_t *db,
 
     (void)memcpy(db->needle, pattern, pattern_len);
     db->needle_len = pattern_len;
+
+    size_t k = 0;
+    while (k + 1 < pattern_len && pattern[k] == pattern[k + 1])
+        k++;
+    db->filter_off0 = k + 1 < pattern_len ? k : 0;
+    db->filter_off1 = k + 1 < pattern_len ? k + 1 : 0;
+
     db->id = id;
     db->flags = flags;
 

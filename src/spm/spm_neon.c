@@ -77,18 +77,16 @@ matcha_error_t matcha_scan_neon(const matcha_spm_db_t *db,
 
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
-    const uint8x16_t first = vdupq_n_u8(needle[0]);
-    const uint8x16_t last = vdupq_n_u8(needle[needle_len - 1]);
+    const uint8x16_t filter0 = vdupq_n_u8(needle[db->filter_off0]);
+    const uint8x16_t filter1 = vdupq_n_u8(needle[db->filter_off1]);
 
     const size_t last_start = data_len - needle_len;
     size_t off = 0;
     for (; off + 15 <= last_start; off += 16)
     {
-        const uint8x16_t read_first = vld1q_u8(data + off);
-        const uint8x16_t read_last = vld1q_u8(data + off + needle_len - 1);
-
-        const matcha_u32 mask = spm_neon_movemask(
-            vandq_u8(vceqq_u8(first, read_first), vceqq_u8(last, read_last)));
+        const matcha_u32 mask = spm_neon_movemask(vandq_u8(
+            vceqq_u8(filter0, vld1q_u8(data + off + db->filter_off0)),
+            vceqq_u8(filter1, vld1q_u8(data + off + db->filter_off1))));
 
         const matcha_error_t err = spm_emit_filtered_candidates(
             db, data, off, mask, on_event, context);

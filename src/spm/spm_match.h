@@ -56,7 +56,7 @@ spm_emit_filtered_candidates(const matcha_spm_db_t *db,
     while (mask != 0)
     {
         const size_t pos = off + MATCHA_CTZ(mask);
-        if (spm_middle_matches(db, data, pos))
+        if (memcmp(data + pos, db->needle, db->needle_len) == 0)
         {
             const matcha_error_t err = spm_emit(db, pos, on_event, context);
             if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))

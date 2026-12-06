@@ -648,3 +648,54 @@ Test(spm_scan, dense_hostile_matches_reference)
         test_check_scan(needle, needle_len, data, sizeof(data), 7);
     }
 }
+
+Test(spm_scan, all_equal_byte_needles)
+{
+    static const size_t needle_sizes[] = { 2, 3, 15, 16, 17, 31, 32, 33, 64 };
+    uint8_t data[256];
+    uint8_t needle[64];
+
+    for (size_t s = 0; s < sizeof(needle_sizes) / sizeof(needle_sizes[0]); s++)
+    {
+        const size_t needle_len = needle_sizes[s];
+
+        memset(needle, 'q', needle_len);
+
+        memset(data, 'q', sizeof(data));
+        test_check_scan(needle, needle_len, data, sizeof(data), 4);
+
+        memset(data, 'q', sizeof(data));
+        data[100] = 'x';
+        data[200] = 'x';
+        test_check_scan(needle, needle_len, data, sizeof(data), 4);
+
+        test_rng_seed((uint32_t)(needle_len * 17u + 3u));
+        test_rng_fill(data, sizeof(data));
+        memcpy(data + 128, needle, needle_len);
+        test_check_scan(needle, needle_len, data, sizeof(data), 4);
+    }
+}
+
+Test(spm_scan, same_first_and_last_byte_needles)
+{
+    static const size_t needle_sizes[] = { 2, 3, 15, 16, 17, 31, 32, 33, 64 };
+    uint8_t data[256];
+    uint8_t needle[64];
+
+    for (size_t s = 0; s < sizeof(needle_sizes) / sizeof(needle_sizes[0]); s++)
+    {
+        const size_t needle_len = needle_sizes[s];
+
+        test_rng_seed((uint32_t)(needle_len * 23u + 11u));
+        test_rng_fill(needle, needle_len);
+        needle[needle_len - 1] = needle[0];
+
+        memset(data, (int)needle[0], sizeof(data));
+        test_check_scan(needle, needle_len, data, sizeof(data), 6);
+
+        test_rng_seed((uint32_t)(needle_len * 29u + 5u));
+        test_rng_fill(data, sizeof(data));
+        memcpy(data + 100, needle, needle_len);
+        test_check_scan(needle, needle_len, data, sizeof(data), 6);
+    }
+}

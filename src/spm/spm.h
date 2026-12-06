@@ -11,6 +11,8 @@ struct matcha_spm_db
 {
     matcha_u8 *needle;
     size_t needle_len;
+    size_t filter_off0;
+    size_t filter_off1;
     matcha_spm_flags_t flags;
     matcha_u32 id;
 };
