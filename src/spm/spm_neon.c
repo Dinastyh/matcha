@@ -20,6 +20,43 @@ static inline matcha_u32 spm_neon_movemask(const uint8x16_t v)
     return lo | (hi << 8);
 }
 
+static matcha_error_t spm_neon_scan_1len(const matcha_spm_db_t *db,
+                                         size_t data_len,
+                                         const matcha_u8 *data,
+                                         matcha_event_handler_t on_event,
+                                         void *context)
+{
+    const uint8x16_t first = vdupq_n_u8(db->needle[0]);
+
+    size_t off = 0;
+    for (; off + 32 <= data_len; off += 32)
+    {
+        const matcha_u32 m1 =
+            spm_neon_movemask(vceqq_u8(first, vld1q_u8(data + off)));
+        const matcha_u32 m2 =
+            spm_neon_movemask(vceqq_u8(first, vld1q_u8(data + off + 16)));
+        const matcha_u32 mask = m1 | (m2 << 16u);
+        if (MATCHA_LIKELY(mask == 0))
+            continue;
+        const matcha_error_t err =
+            spm_emit_matches(db, off, mask, on_event, context);
+        if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+            return err;
+    }
+    if (off + 16 <= data_len)
+    {
+        const matcha_u32 mask =
+            spm_neon_movemask(vceqq_u8(first, vld1q_u8(data + off)));
+        const matcha_error_t err =
+            spm_emit_matches(db, off, mask, on_event, context);
+        if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+            return err;
+        off += 16;
+    }
+
+    return spm_scan_scalar(db, data, off, data_len - 1, on_event, context);
+}
+
 matcha_error_t matcha_scan_neon(const matcha_spm_db_t *db,
                                 size_t data_len,
                                 const matcha_u8 *data,
@@ -34,6 +71,9 @@ matcha_error_t matcha_scan_neon(const matcha_spm_db_t *db,
 
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
+
+    if (db->needle_len == 1)
+        return spm_neon_scan_1len(db, data_len, data, on_event, context);
 
     const matcha_u8 *needle = db->needle;
     const size_t needle_len = db->needle_len;
