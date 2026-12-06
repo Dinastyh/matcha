@@ -11,8 +11,14 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #    define MATCHA_TARGET(isa) __attribute__((target(isa)))
+#    define MATCHA_COLD __attribute__((cold))
+#    define MATCHA_NOINLINE __attribute__((noinline))
+#    define MATCHA_ALIGNED(n) __attribute__((aligned(n)))
 #else
 #    define MATCHA_TARGET(isa)
+#    define MATCHA_COLD
+#    define MATCHA_NOINLINE
+#    define MATCHA_ALIGNED(n)
 #endif
 
 #define MATCHA_FFS(M) __builtin_ffs(M)
