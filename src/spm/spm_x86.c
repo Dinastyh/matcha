@@ -9,10 +9,6 @@
 #    include "operator.h"
 #    include "spm_match.h"
 
-/* AVX2 windows saturated with filter survivors (all-equal needles on
- * flood data) keep the middle-byte AND chain; everything else verifies
- * candidates one by one. SSE2 windows hold at most 16 lanes, so their
- * saturated test is a plain full-mask compare. */
 #    define MATCHA_SPM_SATURATED_CANDIDATES 16
 
 MATCHA_TARGET("sse2")
@@ -140,24 +136,17 @@ static matcha_error_t spm_sse2_scan_short(const matcha_spm_db_t *db,
     size_t off = 0;
     for (; off + 15 <= last_start; off += 16)
     {
-        matcha_u32 mask =
+        const matcha_u32 mask =
             spm_sse2_filter_mask(filter0, filter1, data + off, f0, f1);
-        if (mask == 0)
+        if (MATCHA_LIKELY(mask == 0))
             continue;
 
-        if (mask == 0xFFFFu)
+        if (mask != 0xFFFFu)
         {
-            mask = spm_sse2_middle_mask(db, data, off, mask);
-            const matcha_error_t err =
-                spm_emit_matches(db, off, mask, on_event, context);
-            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
-                return err;
-        }
-        else
-        {
-            while (mask != 0)
+            matcha_u32 candidates = mask;
+            while (candidates != 0)
             {
-                const size_t pos = off + MATCHA_CTZ(mask);
+                const size_t pos = off + MATCHA_CTZ(candidates);
                 const bool verified = pos + 16 <= data_len
                     ? spm_sse2_verify16(data + pos, needle_vec, lane_mask)
                     : memcmp(data + pos, needle, needle_len) == 0;
@@ -168,8 +157,17 @@ static matcha_error_t spm_sse2_scan_short(const matcha_spm_db_t *db,
                     if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
                         return err;
                 }
-                mask = MATCHA_CLEAR_LEFT_MOST(mask);
+                candidates = MATCHA_CLEAR_LEFT_MOST(candidates);
             }
+        }
+        else
+        {
+            const matcha_u32 survivors =
+                spm_sse2_middle_mask(db, data, off, mask);
+            const matcha_error_t err =
+                spm_emit_matches(db, off, survivors, on_event, context);
+            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                return err;
         }
     }
 
@@ -336,6 +334,21 @@ static matcha_error_t spm_avx2_scan_1len(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("avx2")
+MATCHA_COLD
+MATCHA_NOINLINE
+static matcha_error_t
+spm_avx2_saturated_candidates(const matcha_spm_db_t *db,
+                              const matcha_u8 *data,
+                              size_t off,
+                              matcha_u32 mask,
+                              matcha_event_handler_t on_event,
+                              void *context)
+{
+    mask = spm_avx2_middle_mask(db, data, off, mask);
+    return spm_emit_matches(db, off, mask, on_event, context);
+}
+
+MATCHA_TARGET("avx2")
 MATCHA_NOINLINE
 MATCHA_ALIGNED(64)
 static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
@@ -361,24 +374,18 @@ static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
     size_t off = 0;
     for (; off + 31 <= last_start; off += 32)
     {
-        matcha_u32 mask =
+        const matcha_u32 mask =
             spm_avx2_filter_mask(filter0, filter1, data + off, f0, f1);
-        if (mask == 0)
+
+        if (MATCHA_LIKELY(mask == 0))
             continue;
 
-        if (MATCHA_POPCOUNT(mask) >= MATCHA_SPM_SATURATED_CANDIDATES)
+        if (MATCHA_POPCOUNT(mask) < MATCHA_SPM_SATURATED_CANDIDATES)
         {
-            mask = spm_avx2_middle_mask(db, data, off, mask);
-            const matcha_error_t err =
-                spm_emit_matches(db, off, mask, on_event, context);
-            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
-                return err;
-        }
-        else
-        {
-            while (mask != 0)
+            matcha_u32 candidates = mask;
+            while (candidates != 0)
             {
-                const size_t pos = off + MATCHA_CTZ(mask);
+                const size_t pos = off + MATCHA_CTZ(candidates);
                 const bool verified = pos + 32 <= data_len
                     ? spm_avx2_verify32(data + pos, needle_vec, lane_mask)
                     : memcmp(data + pos, needle, needle_len) == 0;
@@ -389,8 +396,15 @@ static matcha_error_t spm_avx2_scan_short(const matcha_spm_db_t *db,
                     if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
                         return err;
                 }
-                mask = MATCHA_CLEAR_LEFT_MOST(mask);
+                candidates = MATCHA_CLEAR_LEFT_MOST(candidates);
             }
+        }
+        else
+        {
+            const matcha_error_t err = spm_avx2_saturated_candidates(
+                db, data, off, mask, on_event, context);
+            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                return err;
         }
     }
 
