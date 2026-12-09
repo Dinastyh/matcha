@@ -154,17 +154,18 @@ namespace
                 bench_make_bytes(needle_len + 1, bench_needle_seed + attempt);
             set.needle[needle_len] = 0;
 
-            const size_t flip_index =
-                1 + ((needle_len / 2 + attempt) % (needle_len - 2));
-            const uint8_t flip_byte = set.needle[flip_index];
-            const uint8_t flip_value =
-                static_cast<uint8_t>(flip_byte == 255u ? 1u : flip_byte + 1u);
+            std::vector<uint8_t> flipped(needle_len);
+            for (size_t k = 0; k < needle_len; k++)
+                flipped[k] = static_cast<uint8_t>(set.needle[k] == 255u
+                                                      ? 1u
+                                                      : set.needle[k] + 1u);
 
             std::vector<uint8_t> bytes(data_len + 1);
             for (size_t i = 0; i < data_len; i++)
             {
                 const size_t unit_index = i % needle_len;
-                bytes[i] = unit_index == flip_index ? flip_value
+                const size_t flip_index = (i / needle_len) % needle_len;
+                bytes[i] = unit_index == flip_index ? flipped[flip_index]
                                                     : set.needle[unit_index];
             }
             bytes[data_len] = 0;
@@ -949,6 +950,7 @@ BENCHMARK_CAPTURE(BM_stringzilla_offensive,
                   false)
     ->Name("stringzilla/hostile_miss")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -959,6 +961,7 @@ BENCHMARK_CAPTURE(BM_stringzilla_offensive,
                   true)
     ->Name("stringzilla/hostile_find")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1153,6 +1156,7 @@ BENCHMARK_CAPTURE(BM_vectorscan_offensive,
                   false)
     ->Name("vectorscan/hostile_miss")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1163,6 +1167,7 @@ BENCHMARK_CAPTURE(BM_vectorscan_offensive,
                   true)
     ->Name("vectorscan/hostile_find")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1461,6 +1466,7 @@ BENCHMARK_CAPTURE(BM_matcha_offensive,
                   false)
     ->Name("matcha_scan/hostile_miss")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1471,6 +1477,7 @@ BENCHMARK_CAPTURE(BM_matcha_offensive,
                   true)
     ->Name("matcha_scan/hostile_find")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1496,6 +1503,7 @@ BENCHMARK_CAPTURE(BM_strstr_offensive,
                   false)
     ->Name("strstr/hostile_miss")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
@@ -1506,6 +1514,7 @@ BENCHMARK_CAPTURE(BM_strstr_offensive,
                   true)
     ->Name("strstr/hostile_find")
     ->ArgName("needle_len")
+    ->Args({ 8 })
     ->Args({ 16 })
     ->Args({ 33 })
     ->Args({ 64 });
