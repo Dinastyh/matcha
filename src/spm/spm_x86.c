@@ -12,6 +12,13 @@
 #    define MATCHA_SPM_SATURATED_CANDIDATES 16
 
 MATCHA_TARGET("sse2")
+static inline __m128i spm_sse2_load_fold128(const matcha_u8 *p)
+{
+    return _mm_and_si128(_mm_loadu_si128((const __m128i *)p),
+                         _mm_set1_epi8((char)MATCHA_SPM_CASE_FOLD_MASK));
+}
+
+MATCHA_TARGET("sse2")
 static inline matcha_u32 spm_sse2_filter_mask(const __m128i filter0,
                                               const __m128i filter1,
                                               const matcha_u8 *window,
@@ -20,6 +27,19 @@ static inline matcha_u32 spm_sse2_filter_mask(const __m128i filter0,
 {
     const __m128i read0 = _mm_loadu_si128((const __m128i *)(window + off0));
     const __m128i read1 = _mm_loadu_si128((const __m128i *)(window + off1));
+    return (matcha_u32)_mm_movemask_epi8(_mm_and_si128(
+        _mm_cmpeq_epi8(filter0, read0), _mm_cmpeq_epi8(filter1, read1)));
+}
+
+MATCHA_TARGET("sse2")
+static inline matcha_u32 spm_sse2_filter_mask_ci(const __m128i filter0,
+                                                 const __m128i filter1,
+                                                 const matcha_u8 *window,
+                                                 size_t off0,
+                                                 size_t off1)
+{
+    const __m128i read0 = spm_sse2_load_fold128(window + off0);
+    const __m128i read1 = spm_sse2_load_fold128(window + off1);
     return (matcha_u32)_mm_movemask_epi8(_mm_and_si128(
         _mm_cmpeq_epi8(filter0, read0), _mm_cmpeq_epi8(filter1, read1)));
 }
@@ -189,6 +209,21 @@ spm_sse2_filtered_candidates(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("sse2")
+MATCHA_COLD
+MATCHA_NOINLINE
+static matcha_error_t
+spm_sse2_filtered_candidates_ci(const matcha_spm_db_t *db,
+                                const matcha_u8 *data,
+                                size_t off,
+                                matcha_u32 mask,
+                                matcha_event_handler_t on_event,
+                                void *context)
+{
+    return spm_emit_filtered_candidates_ci(
+        db, data, off, mask, on_event, context);
+}
+
+MATCHA_TARGET("sse2")
 MATCHA_NOINLINE
 MATCHA_ALIGNED(64)
 static matcha_error_t spm_sse2_scan_long(const matcha_spm_db_t *db,
@@ -223,6 +258,38 @@ static matcha_error_t spm_sse2_scan_long(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("sse2")
+MATCHA_NOINLINE
+MATCHA_ALIGNED(64)
+static matcha_error_t spm_sse2_scan_ci(const matcha_spm_db_t *db,
+                                       size_t data_len,
+                                       const matcha_u8 *data,
+                                       matcha_event_handler_t on_event,
+                                       void *context)
+{
+    const size_t f0 = db->filter_off0;
+    const size_t f1 = db->filter_off1;
+    const __m128i filter0 = _mm_set1_epi8((char)db->needle[f0]);
+    const __m128i filter1 = _mm_set1_epi8((char)db->needle[f1]);
+
+    const size_t last_start = data_len - db->needle_len;
+    size_t off = 0;
+    for (; off + 15 <= last_start; off += 16)
+    {
+        const matcha_u32 mask =
+            spm_sse2_filter_mask_ci(filter0, filter1, data + off, f0, f1);
+        if (MATCHA_UNLIKELY(mask != 0))
+        {
+            const matcha_error_t err = spm_sse2_filtered_candidates_ci(
+                db, data, off, mask, on_event, context);
+            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                return err;
+        }
+    }
+
+    return spm_scan_scalar_ci(db, data, off, last_start, on_event, context);
+}
+
+MATCHA_TARGET("sse2")
 matcha_error_t matcha_scan_sse2(const matcha_spm_db_t *db,
                                 size_t data_len,
                                 const matcha_u8 *data,
@@ -238,12 +305,22 @@ matcha_error_t matcha_scan_sse2(const matcha_spm_db_t *db,
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
 
+    if (spm_is_ci(db))
+        return spm_sse2_scan_ci(db, data_len, data, on_event, context);
+
     if (db->needle_len == 1)
         return spm_sse2_scan_1len(db, data_len, data, on_event, context);
 
     if (db->needle_len > 16)
         return spm_sse2_scan_long(db, data_len, data, on_event, context);
     return spm_sse2_scan_short(db, data_len, data, on_event, context);
+}
+
+MATCHA_TARGET("avx2")
+static inline __m256i spm_avx2_load_fold256(const matcha_u8 *p)
+{
+    return _mm256_and_si256(_mm256_loadu_si256((const __m256i *)p),
+                            _mm256_set1_epi8((char)MATCHA_SPM_CASE_FOLD_MASK));
 }
 
 MATCHA_TARGET("avx2")
@@ -255,6 +332,19 @@ static inline matcha_u32 spm_avx2_filter_mask(const __m256i filter0,
 {
     const __m256i read0 = _mm256_loadu_si256((const __m256i *)(window + off0));
     const __m256i read1 = _mm256_loadu_si256((const __m256i *)(window + off1));
+    return (matcha_u32)_mm256_movemask_epi8(_mm256_and_si256(
+        _mm256_cmpeq_epi8(filter0, read0), _mm256_cmpeq_epi8(filter1, read1)));
+}
+
+MATCHA_TARGET("avx2")
+static inline matcha_u32 spm_avx2_filter_mask_ci(const __m256i filter0,
+                                                 const __m256i filter1,
+                                                 const matcha_u8 *window,
+                                                 size_t off0,
+                                                 size_t off1)
+{
+    const __m256i read0 = spm_avx2_load_fold256(window + off0);
+    const __m256i read1 = spm_avx2_load_fold256(window + off1);
     return (matcha_u32)_mm256_movemask_epi8(_mm256_and_si256(
         _mm256_cmpeq_epi8(filter0, read0), _mm256_cmpeq_epi8(filter1, read1)));
 }
@@ -426,6 +516,21 @@ spm_avx2_filtered_candidates(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("avx2")
+MATCHA_COLD
+MATCHA_NOINLINE
+static matcha_error_t
+spm_avx2_filtered_candidates_ci(const matcha_spm_db_t *db,
+                                const matcha_u8 *data,
+                                size_t off,
+                                matcha_u32 mask,
+                                matcha_event_handler_t on_event,
+                                void *context)
+{
+    return spm_emit_filtered_candidates_ci(
+        db, data, off, mask, on_event, context);
+}
+
+MATCHA_TARGET("avx2")
 MATCHA_NOINLINE
 MATCHA_ALIGNED(64)
 static matcha_error_t spm_avx2_scan_long(const matcha_spm_db_t *db,
@@ -460,6 +565,38 @@ static matcha_error_t spm_avx2_scan_long(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("avx2")
+MATCHA_NOINLINE
+MATCHA_ALIGNED(64)
+static matcha_error_t spm_avx2_scan_ci(const matcha_spm_db_t *db,
+                                       size_t data_len,
+                                       const matcha_u8 *data,
+                                       matcha_event_handler_t on_event,
+                                       void *context)
+{
+    const size_t f0 = db->filter_off0;
+    const size_t f1 = db->filter_off1;
+    const __m256i filter0 = _mm256_set1_epi8((char)db->needle[f0]);
+    const __m256i filter1 = _mm256_set1_epi8((char)db->needle[f1]);
+
+    const size_t last_start = data_len - db->needle_len;
+    size_t off = 0;
+    for (; off + 31 <= last_start; off += 32)
+    {
+        const matcha_u32 mask =
+            spm_avx2_filter_mask_ci(filter0, filter1, data + off, f0, f1);
+        if (MATCHA_UNLIKELY(mask != 0))
+        {
+            const matcha_error_t err = spm_avx2_filtered_candidates_ci(
+                db, data, off, mask, on_event, context);
+            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                return err;
+        }
+    }
+
+    return spm_scan_scalar_ci(db, data, off, last_start, on_event, context);
+}
+
+MATCHA_TARGET("avx2")
 matcha_error_t matcha_scan_avx2(const matcha_spm_db_t *db,
                                 size_t data_len,
                                 const matcha_u8 *data,
@@ -475,12 +612,22 @@ matcha_error_t matcha_scan_avx2(const matcha_spm_db_t *db,
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
 
+    if (spm_is_ci(db))
+        return spm_avx2_scan_ci(db, data_len, data, on_event, context);
+
     if (db->needle_len == 1)
         return spm_avx2_scan_1len(db, data_len, data, on_event, context);
 
     if (db->needle_len > 32)
         return spm_avx2_scan_long(db, data_len, data, on_event, context);
     return spm_avx2_scan_short(db, data_len, data, on_event, context);
+}
+
+MATCHA_TARGET("avx512f")
+static inline __m512i spm_avx512_load_fold512(const matcha_u8 *p)
+{
+    return _mm512_and_si512(_mm512_loadu_si512(p),
+                            _mm512_set1_epi8((char)MATCHA_SPM_CASE_FOLD_MASK));
 }
 
 MATCHA_TARGET("avx512f")
@@ -516,6 +663,37 @@ static matcha_error_t spm_avx512_emit_dword(const matcha_spm_db_t *db,
                             != needle[needle_len - 1]))
             continue;
         if (!spm_middle_matches(db, data, pos))
+            continue;
+        const matcha_error_t err = spm_emit(db, pos, on_event, context);
+        if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+            return err;
+    }
+    return MATCHA_SUCCESS;
+}
+
+MATCHA_TARGET("avx512f")
+MATCHA_COLD
+MATCHA_NOINLINE
+static matcha_error_t spm_avx512_emit_dword_ci(const matcha_spm_db_t *db,
+                                               const matcha_u8 *data,
+                                               size_t base,
+                                               matcha_event_handler_t on_event,
+                                               void *context)
+{
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+
+    for (size_t k = 0; k < 4; k++)
+    {
+        const size_t pos = base + k;
+        if (MATCHA_UNLIKELY((data[pos] & MATCHA_SPM_CASE_FOLD_MASK)
+                            != needle[0]))
+            continue;
+        if (MATCHA_UNLIKELY(
+                (data[pos + needle_len - 1] & MATCHA_SPM_CASE_FOLD_MASK)
+                != needle[needle_len - 1]))
+            continue;
+        if (!spm_middle_matches_ci(db, data, pos))
             continue;
         const matcha_error_t err = spm_emit(db, pos, on_event, context);
         if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
@@ -594,6 +772,47 @@ static matcha_error_t spm_avx512_scan_1len(const matcha_spm_db_t *db,
 }
 
 MATCHA_TARGET("avx512f")
+MATCHA_NOINLINE
+MATCHA_ALIGNED(64)
+static matcha_error_t spm_avx512_scan_ci(const matcha_spm_db_t *db,
+                                         size_t data_len,
+                                         const matcha_u8 *data,
+                                         matcha_event_handler_t on_event,
+                                         void *context)
+{
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+    const size_t f0 = db->filter_off0;
+    const size_t f1 = db->filter_off1;
+    const __m512i filter0 = _mm512_set1_epi8((char)needle[f0]);
+    const __m512i filter1 = _mm512_set1_epi8((char)needle[f1]);
+
+    const size_t last_start = data_len - needle_len;
+    size_t off = 0;
+    for (; off + 63 <= last_start; off += 64)
+    {
+        const __m512i read0 = spm_avx512_load_fold512(data + off + f0);
+        const __m512i read1 = spm_avx512_load_fold512(data + off + f1);
+
+        const __m512i zeros = _mm512_ternarylogic_epi32(
+            _mm512_xor_si512(read0, filter0), read1, filter1, 0xf6);
+
+        matcha_u32 mask = spm_avx512_zero_byte_mask(zeros);
+        while (mask != 0)
+        {
+            const size_t base = off + f0 + 4 * (size_t)MATCHA_CTZ(mask);
+            const matcha_error_t err =
+                spm_avx512_emit_dword_ci(db, data, base, on_event, context);
+            if (MATCHA_UNLIKELY(err != MATCHA_SUCCESS))
+                return err;
+            mask = MATCHA_CLEAR_LEFT_MOST(mask);
+        }
+    }
+
+    return spm_scan_scalar_ci(db, data, off, last_start, on_event, context);
+}
+
+MATCHA_TARGET("avx512f")
 matcha_error_t matcha_scan_avx512f(const matcha_spm_db_t *db,
                                    size_t data_len,
                                    const matcha_u8 *data,
@@ -608,6 +827,9 @@ matcha_error_t matcha_scan_avx512f(const matcha_spm_db_t *db,
 
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
+
+    if (spm_is_ci(db))
+        return spm_avx512_scan_ci(db, data_len, data, on_event, context);
 
     if (db->needle_len == 1)
         return spm_avx512_scan_1len(db, data_len, data, on_event, context);

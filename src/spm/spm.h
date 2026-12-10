@@ -24,6 +24,13 @@ matcha_error_t spm_scan_scalar(const matcha_spm_db_t *db,
                                matcha_event_handler_t on_event,
                                void *context);
 
+matcha_error_t spm_scan_scalar_ci(const matcha_spm_db_t *db,
+                                  const matcha_u8 *data,
+                                  size_t off,
+                                  size_t last_start,
+                                  matcha_event_handler_t on_event,
+                                  void *context);
+
 matcha_error_t spm_scan_base(const matcha_spm_db_t *db,
                              size_t data_len,
                              const matcha_u8 *data,

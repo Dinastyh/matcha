@@ -39,11 +39,15 @@ matcha_error_t matcha_compile(matcha_spm_db_t *db,
     if (!db->needle)
         return MATCHA_BAD_ALLOC;
 
-    (void)memcpy(db->needle, pattern, pattern_len);
+    if (flags & MATCHA_SPM_CASE_INSENSITIVE)
+        for (size_t i = 0; i < pattern_len; i++)
+            db->needle[i] = (matcha_u8)(pattern[i] & MATCHA_SPM_CASE_FOLD_MASK);
+    else
+        (void)memcpy(db->needle, pattern, pattern_len);
     db->needle_len = pattern_len;
 
     size_t k = 0;
-    while (k + 1 < pattern_len && pattern[k] == pattern[k + 1])
+    while (k + 1 < pattern_len && db->needle[k] == db->needle[k + 1])
         k++;
     db->filter_off0 = k + 1 < pattern_len ? k : 0;
     db->filter_off1 = k + 1 < pattern_len ? k + 1 : 0;
@@ -81,6 +85,35 @@ matcha_error_t spm_scan_scalar(const matcha_spm_db_t *db,
     return MATCHA_SUCCESS;
 }
 
+matcha_error_t spm_scan_scalar_ci(const matcha_spm_db_t *db,
+                                  const matcha_u8 *data,
+                                  size_t off,
+                                  size_t last_start,
+                                  matcha_event_handler_t on_event,
+                                  void *context)
+{
+    const matcha_u8 *needle = db->needle;
+    const size_t needle_len = db->needle_len;
+
+    for (; MATCHA_LIKELY(off <= last_start); off++)
+    {
+        if (MATCHA_UNLIKELY((data[off] & MATCHA_SPM_CASE_FOLD_MASK)
+                            != needle[0]))
+            continue;
+        if (MATCHA_UNLIKELY(
+                (data[off + needle_len - 1] & MATCHA_SPM_CASE_FOLD_MASK)
+                != needle[needle_len - 1]))
+            continue;
+        if (!spm_middle_matches_ci(db, data, off))
+            continue;
+        if (MATCHA_UNLIKELY(spm_emit(db, off, on_event, context)
+                            != MATCHA_SUCCESS))
+            return MATCHA_CANT_MATCH_DENIED;
+    }
+
+    return MATCHA_SUCCESS;
+}
+
 matcha_error_t spm_scan_base(const matcha_spm_db_t *db,
                              size_t data_len,
                              const matcha_u8 *data,
@@ -95,6 +128,10 @@ matcha_error_t spm_scan_base(const matcha_spm_db_t *db,
 
     if (MATCHA_UNLIKELY(data_len < db->needle_len))
         return MATCHA_SUCCESS;
+
+    if (spm_is_ci(db))
+        return spm_scan_scalar_ci(
+            db, data, 0, data_len - db->needle_len, on_event, context);
 
     return spm_scan_scalar(
         db, data, 0, data_len - db->needle_len, on_event, context);

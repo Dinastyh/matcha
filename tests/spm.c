@@ -1,4 +1,5 @@
 #include <criterion/criterion.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -79,6 +80,7 @@ static size_t test_reference_scan(const uint8_t *data,
                                   size_t data_len,
                                   const uint8_t *needle,
                                   size_t needle_len,
+                                  bool case_insensitive,
                                   size_t *starts,
                                   size_t max_starts)
 {
@@ -89,7 +91,19 @@ static size_t test_reference_scan(const uint8_t *data,
 
     for (size_t i = 0; i + needle_len <= data_len; i++)
     {
-        if (memcmp(data + i, needle, needle_len) != 0)
+        size_t j;
+
+        for (j = 0; j < needle_len; j++)
+        {
+            const uint8_t data_byte =
+                case_insensitive ? (uint8_t)(data[i + j] & 0xDFu) : data[i + j];
+            const uint8_t needle_byte =
+                case_insensitive ? (uint8_t)(needle[j] & 0xDFu) : needle[j];
+
+            if (data_byte != needle_byte)
+                break;
+        }
+        if (j < needle_len)
             continue;
         if (found < max_starts)
             starts[found] = i;
@@ -98,29 +112,34 @@ static size_t test_reference_scan(const uint8_t *data,
     return found;
 }
 
-static void test_check_scan(const uint8_t *needle,
-                            size_t needle_len,
-                            const uint8_t *data,
-                            size_t data_len,
-                            uint32_t id)
+static void test_check_scan_flags(const uint8_t *needle,
+                                  size_t needle_len,
+                                  const uint8_t *data,
+                                  size_t data_len,
+                                  uint32_t id,
+                                  matcha_spm_flags_t flags)
 {
     size_t starts[TEST_MAX_EVENTS];
     size_t expected;
     matcha_spm_db_t *db = matcha_spm_db_create();
 
     cr_assert_not_null(db, "matcha_spm_db_create() returned NULL");
-    cr_assert_eq(
-        matcha_compile(db, needle_len, needle, id, MATCHA_SPM_NO_FLAGS),
-        MATCHA_SUCCESS,
-        "matcha_compile() failed");
+    cr_assert_eq(matcha_compile(db, needle_len, needle, id, flags),
+                 MATCHA_SUCCESS,
+                 "matcha_compile() failed");
 
     test_reset_events(NULL);
     cr_assert_eq(matcha_scan(db, data_len, data, test_record_event, NULL),
                  MATCHA_SUCCESS,
                  "matcha_scan() failed");
 
-    expected = test_reference_scan(
-        data, data_len, needle, needle_len, starts, TEST_MAX_EVENTS);
+    expected = test_reference_scan(data,
+                                   data_len,
+                                   needle,
+                                   needle_len,
+                                   flags == MATCHA_SPM_CASE_INSENSITIVE,
+                                   starts,
+                                   TEST_MAX_EVENTS);
     cr_assert_eq(test_event_count,
                  expected,
                  "wrong event count (needle_len=%zu, data_len=%zu)",
@@ -135,9 +154,20 @@ static void test_check_scan(const uint8_t *needle,
                      "wrong match end at #%zu",
                      i);
         cr_assert_eq(test_events[i].id, id, "wrong id at #%zu", i);
+        cr_assert_eq(test_events[i].flags, flags, "wrong flags at #%zu", i);
     }
 
     matcha_spm_db_destroy(db);
+}
+
+static void test_check_scan(const uint8_t *needle,
+                            size_t needle_len,
+                            const uint8_t *data,
+                            size_t data_len,
+                            uint32_t id)
+{
+    test_check_scan_flags(
+        needle, needle_len, data, data_len, id, MATCHA_SPM_NO_FLAGS);
 }
 
 /* ------------------------------------------------------------------ */
@@ -697,5 +727,157 @@ Test(spm_scan, same_first_and_last_byte_needles)
         test_rng_fill(data, sizeof(data));
         memcpy(data + 100, needle, needle_len);
         test_check_scan(needle, needle_len, data, sizeof(data), 6);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Case-insensitive matching                                           */
+/* ------------------------------------------------------------------ */
+
+Test(spm_scan, case_insensitive_mixed_case)
+{
+    static const uint8_t data[] = "Hello World! hello world HeLLo WoRLd";
+    static const uint8_t needle[] = "hello world";
+
+    test_check_scan_flags(needle,
+                          sizeof(needle) - 1,
+                          data,
+                          sizeof(data) - 1,
+                          7,
+                          MATCHA_SPM_CASE_INSENSITIVE);
+}
+
+Test(spm_scan, case_insensitive_digits_and_symbols)
+{
+    static const uint8_t data[] = "abc123 ABC123 abC-12:3 ABc_123 x9Y9z";
+    static const uint8_t needle[] = "aBc123";
+
+    test_check_scan_flags(needle,
+                          sizeof(needle) - 1,
+                          data,
+                          sizeof(data) - 1,
+                          3,
+                          MATCHA_SPM_CASE_INSENSITIVE);
+}
+
+Test(spm_scan, case_insensitive_lengths_and_boundaries)
+{
+    static const size_t needle_sizes[] = { 1,  2,  3,  15, 16, 17, 31,
+                                           32, 33, 47, 48, 63, 64 };
+    static const size_t boundaries[] = { 32, 64 };
+    uint8_t data[320];
+    uint8_t needle[64];
+
+    for (size_t s = 0; s < sizeof(needle_sizes) / sizeof(needle_sizes[0]); s++)
+    {
+        const size_t needle_len = needle_sizes[s];
+
+        test_rng_seed((uint32_t)(needle_len * 131u + 9u));
+        test_rng_fill(data, sizeof(data));
+        test_rng_fill(needle, needle_len);
+        test_check_scan_flags(needle,
+                              needle_len,
+                              data,
+                              sizeof(data),
+                              5,
+                              MATCHA_SPM_CASE_INSENSITIVE);
+
+        for (size_t b = 0; b < sizeof(boundaries) / sizeof(boundaries[0]); b++)
+        {
+            const size_t boundary = boundaries[b];
+
+            if (needle_len > boundary || boundary > sizeof(data))
+                continue;
+
+            /* Case-flipped copy ends exactly on the boundary. */
+            test_rng_seed((uint32_t)(needle_len * 17u + boundary));
+            test_rng_fill(data, sizeof(data));
+            for (size_t j = 0; j < needle_len; j++)
+                data[boundary - needle_len + j] = (uint8_t)(needle[j] ^ 0x20u);
+            test_check_scan_flags(needle,
+                                  needle_len,
+                                  data,
+                                  sizeof(data),
+                                  5,
+                                  MATCHA_SPM_CASE_INSENSITIVE);
+
+            /* Case-flipped copy straddles the boundary. */
+            if (boundary + needle_len <= sizeof(data))
+            {
+                test_rng_seed((uint32_t)(needle_len * 23u + boundary));
+                test_rng_fill(data, sizeof(data));
+                for (size_t j = 0; j < needle_len; j++)
+                    data[boundary - needle_len + 1 + j] =
+                        (uint8_t)(needle[j] ^ 0x20u);
+                test_check_scan_flags(needle,
+                                      needle_len,
+                                      data,
+                                      sizeof(data),
+                                      5,
+                                      MATCHA_SPM_CASE_INSENSITIVE);
+            }
+        }
+    }
+}
+
+Test(spm_scan, case_insensitive_dense_hostile_matches_reference)
+{
+    static const size_t needle_sizes[] = {
+        1, 2, 3, 15, 16, 17, 31, 32, 33, 64
+    };
+    uint8_t data[256];
+    uint8_t needle[64];
+
+    for (size_t s = 0; s < sizeof(needle_sizes) / sizeof(needle_sizes[0]); s++)
+    {
+        const size_t needle_len = needle_sizes[s];
+
+        test_rng_seed((uint32_t)(needle_len * 31u + 13u));
+        test_rng_fill(needle, needle_len);
+
+        if (needle_len == 16)
+        {
+            for (size_t i = 0; i < needle_len; i++)
+                needle[i] = (uint8_t)('a' + (i & 1u));
+        }
+
+        for (size_t i = 0; i < sizeof(data); i++)
+            data[i] = (i & 1u) == 0 ? needle[0] : needle[needle_len - 1];
+        test_check_scan_flags(needle,
+                              needle_len,
+                              data,
+                              sizeof(data),
+                              7,
+                              MATCHA_SPM_CASE_INSENSITIVE);
+
+        memcpy(data + sizeof(data) - needle_len, needle, needle_len);
+        test_check_scan_flags(needle,
+                              needle_len,
+                              data,
+                              sizeof(data),
+                              7,
+                              MATCHA_SPM_CASE_INSENSITIVE);
+
+        const size_t flip_index = needle_len / 2;
+        for (size_t i = 0; i < sizeof(data); i++)
+        {
+            const size_t unit = i % needle_len;
+            data[i] = unit == flip_index ? (uint8_t)(needle[unit] ^ 0x5Au)
+                                         : needle[unit];
+        }
+        test_check_scan_flags(needle,
+                              needle_len,
+                              data,
+                              sizeof(data),
+                              7,
+                              MATCHA_SPM_CASE_INSENSITIVE);
+
+        memcpy(data + sizeof(data) - needle_len, needle, needle_len);
+        test_check_scan_flags(needle,
+                              needle_len,
+                              data,
+                              sizeof(data),
+                              7,
+                              MATCHA_SPM_CASE_INSENSITIVE);
     }
 }
