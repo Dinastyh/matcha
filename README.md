@@ -1,16 +1,16 @@
 # Matcha
 
-Matcha is a small C library for pattern matching. Its first module, **SPM**
+Matcha is a small C library for high performance pattern matching. Its first module, **SPM**
 (single pattern matching), finds byte strings (needles) inside a buffer and
-reports every hit through a callback that you provide. It uses SIMD
-instructions to scan the buffer very fast.
+reports every hit through a callback that you provide.
 
 ```c
 #include "Matcha/matcha.h"
 
 int on_event(uint32_t id, size_t from, size_t to, matcha_spm_flags_t flags, void *context)
 {
-    /* "from" and "to" tell you where the needle was found. */
+    /* "from" is the offset of the first matched byte, "to" is one past the
+     * last matched byte. Return non-zero here to stop the scan early. */
     return 0;
 }
 
@@ -20,6 +20,13 @@ matcha_compile(db, 5, (const uint8_t *)"hello", 1, MATCHA_SPM_NO_FLAGS);
 matcha_scan(db, buffer_len, buffer, on_event, NULL);
 matcha_spm_db_destroy(db);
 ```
+
+Pass `MATCHA_SPM_CASE_INSENSITIVE` instead of `MATCHA_SPM_NO_FLAGS` to
+match ASCII letters case-insensitively (digits and symbols still compare
+exactly). The database holds a single pattern: calling `matcha_compile()`
+again replaces the needle. All functions that can fail return a
+`matcha_error_t` (`0` is success, errors are negative), so check them in
+real code.
 
 ## What you need
 
@@ -31,15 +38,15 @@ matcha_spm_db_destroy(db);
 | Criterion | unit tests | `pkg-config --modversion criterion` |
 | Google Benchmark | benchmarks | `pkg-config --modversion benchmark` |
 | CMake, Ragel, Boost headers | VectorScan in the benchmark | `cmake --version`, `ragel --version` |
+| uv (Python) | benchmark driver | `uv --version` |
 
 Everything is optional except the compiler, Meson and Ninja. The library
 itself only needs the C standard library.
 
-On Arch Linux, the first three optional parts come from the official
-repositories:
+On Arch Linux, everything is already aviable on pacman:
 
 ```sh
-sudo pacman -S --needed boost ragel cmake criterion benchmark
+sudo pacman -S --needed boost ragel cmake criterion benchmark uv
 ```
 
 ## How to compile
@@ -144,6 +151,24 @@ The benchmark compares four ways of finding a byte string in a buffer:
 | `strstr` | the plain C library function |
 | `vectorscan` | VectorScan (Hyperscan), built from a subproject |
 | `stringzilla` | StringZilla, built from a subproject |
+
+For a reproducible full run, the benchmark driver builds the configured
+variants — by default static-dispatch SSE2 and AVX2, with the library build
+options selectable (`--dispatch`, `--isas`, `--param-checks`,
+`--optimization`) — runs every binary pinned to quiet CPUs, and writes GB/s
+tables, per-call overhead and geomeans to
+`benchmarks/results/<timestamp>/report.md`:
+
+```sh
+uv run --project benchmarks/bench bench
+```
+
+Flags (CPU selection, repetitions, filters, library build options) and the
+standard regression-gate command are documented in
+`benchmarks/bench/README.md`.
+
+The manual way builds the default runtime-dispatch library and runs google
+benchmark through the test suite:
 
 ```sh
 meson test -C build --benchmark

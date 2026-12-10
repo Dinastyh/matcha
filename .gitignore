@@ -1,6 +1,8 @@
 /build*/
 /.cache/
+.venv/
 benchmarks/results/
+benchmarks/bench/__pycache__/
 compile_commands.json
 subprojects/*
 !subprojects/*.wrap
